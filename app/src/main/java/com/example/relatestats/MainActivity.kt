@@ -1,6 +1,7 @@
 package com.example.relatestats
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Activity
 import android.app.AppOpsManager
 import android.app.Notification
 import com.example.relatestats.BuildConfig
@@ -54,6 +55,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -113,6 +116,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -1487,6 +1491,14 @@ object DataRepository {
     }
     /** 從回顧通知點進來時設成 true，主畫面看到就開概要彈窗 */
     val pendingRecap = MutableStateFlow(false)
+
+    /**
+     * 開場畫面這次啟動播過了沒有。
+     * ⚠️ 放在這裡（process 層）而不是 remember：旋轉、切深淺色、從設定頁回來
+     *    都會重組，用 remember 的話每次都重播一次開場。
+     */
+    @Volatile
+    var splashPlayed = false
 
     var autoBackupEnabled = MutableStateFlow(false)
     var lastAutoBackupTime = MutableStateFlow(0L)
@@ -6089,7 +6101,104 @@ class MainActivity : ComponentActivity() {
                     // 兩者都不會讓 App 連網，詳見各自的註解。
                     InAppUpdateWatcher()
                     WhatsNewGate()
+                    // ⚠️ 要放在最後 —— 它是蓋在整個畫面上的一層，先畫的會被壓在下面。
+                    //    「這一版改了什麼」也因此會等開場淡出後才看得到，順序是對的。
+                    LaunchSplash()
                 }
+            }
+        }
+    }
+}
+
+/** 開場畫面停留多久（不含淡出）。再長會變成擋路，再短就看不清楚。 */
+private const val SPLASH_MS = 1100L
+
+/**
+ * 開場畫面：墨藍底、記號、標語、一條進度條。
+ *
+ * ⚠️ **這一層不是在等資料。** DataRepository.init() 在 setContent 之前就跑完了，
+ *    真正的冷啟動等待是由系統啟動畫面（values-v31 那張，同樣是墨藍底＋記號）蓋掉的。
+ *    這一層是接在它後面的品牌畫面 —— 底色與記號刻意跟系統那張一模一樣，
+ *    看起來才像同一張畫面長出文字與進度條，而不是閃兩次。
+ * ⚠️ 所以進度條跑的是時間，不是進度。**不要**在上面寫「載入中」「整理資料中」，
+ *    那是假的。底下那句是產品標語，它是真的。
+ * ⚠️ 系統關掉動畫時（開發者選項的動畫比例 0，或無障礙的「移除動畫」）整個跳過。
+ *    那個開關的意思就是「不要給我看這些」。
+ * ⚠️ 期間要把系統列圖示強制轉白 —— 淺色模式下圖示是深色的，
+ *    壓在墨藍底上會整排看不見。淡出後再按目前的深淺模式還原。
+ * ⚠️ 進度條用白色不用配色的 accent：accent 會跟著使用者選的圖表配色換，
+ *    不保證每一組在墨藍底上都看得見。
+ */
+@Composable
+fun LaunchSplash() {
+    val view = LocalView.current
+    var show by remember {
+        val animOff = runCatching {
+            android.provider.Settings.Global.getFloat(
+                view.context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+        mutableStateOf(!DataRepository.splashPlayed && !animOff)
+    }
+    var target by remember { mutableStateOf(0f) }
+    val p by animateFloatAsState(target, tween(SPLASH_MS.toInt() - 150, easing = FastOutSlowInEasing), label = "splash")
+
+    LaunchedEffect(Unit) {
+        if (!show) {
+            DataRepository.splashPlayed = true
+            return@LaunchedEffect
+        }
+        target = 1f
+        delay(SPLASH_MS)
+        show = false
+        DataRepository.splashPlayed = true
+    }
+    DisposableEffect(show) {
+        val w = (view.context as? Activity)?.window
+        if (show && w != null) {
+            WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = false
+            WindowCompat.getInsetsController(w, view).isAppearanceLightNavigationBars = false
+        }
+        onDispose {
+            if (w != null) {
+                val light = !AppColors.darkState.value
+                WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = light
+                WindowCompat.getInsetsController(w, view).isAppearanceLightNavigationBars = light
+            }
+        }
+    }
+
+    AnimatedVisibility(visible = show, enter = fadeIn(tween(0)), exit = fadeOut(tween(280))) {
+        val ink = Color(0xFF0F172A)
+        Box(
+            modifier = Modifier.fillMaxSize().background(ink)
+                // 點一下就跳過。不要有漣漪 —— 整片畫面亮一下很醜。
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    show = false
+                    DataRepository.splashPlayed = true
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = null,
+                    modifier = Modifier.size(132.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier.width(168.dp).height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.16f))
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth(p).fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.9f)))
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    L.t(PRODUCT_TAGLINE, "See who your time actually goes to"),
+                    fontSize = T.Label, color = Color.White.copy(alpha = 0.6f),
+                    letterSpacing = 1.5.sp, maxLines = 1, softWrap = false
+                )
             }
         }
     }
@@ -13782,6 +13891,9 @@ val USER_FAQ = listOf(
     "想回報問題或給建議？" to
         "到「設定 → 意見回饋」，選類型、寫幾句話，App 會把手機型號、Android 版本與 App 版本一起帶進郵件草稿，" +
         "用你自己的郵件 App 寄給開發者。不會附上你的聊天紀錄或任何統計資料。",
+    "每次打開都要先看那個開場畫面嗎？" to
+        "點畫面任何一個地方就跳過。它只有大約一秒，而且一次啟動只播一次 —— 轉螢幕、切深淺色、從設定頁回來都不會再播。" +
+        "如果你在手機的開發者選項把動畫比例關成 0，或開了無障礙的「移除動畫」，它完全不會出現。",
     "晚上沒收到回顧通知？" to
         "今天沒有跟真人的互動就不會發。另外請確認通知權限有開，並把本 App 從省電限制中排除，否則系統可能延後或擋掉。"
 )
@@ -13853,6 +13965,9 @@ val USER_FAQ_EN = listOf(
     "How do I report a problem or suggest something?" to
         "Settings → Feedback & wishes → Report a problem. Pick a type, write a few lines, and the app adds your phone model, Android version and app version " +
         "to a draft in your own mail app. Your chats and statistics are never attached.",
+    "Do I have to sit through the opening screen every time?" to
+        "Tap anywhere to skip it. It lasts about a second and plays once per launch — rotating the screen, switching light and dark, or coming back from Settings will not replay it. " +
+        "If you set the animation scale to 0 in developer options, or turned on Remove animations in accessibility, it never appears at all.",
     "No recap notification in the evening?" to
         "Nothing is sent on a day with no activity with real people. Otherwise, check that notifications are allowed and exclude the app from battery optimisation, " +
         "or the system may delay or block it."
@@ -15504,6 +15619,10 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.13" to listOf(
+        "打開 App 多了一個開場畫面：記號、一條進度條、產品那句話。系統原本就會畫一張墨藍底的啟動圖，這一層接在它後面，所以看起來是同一張畫面長出文字，不是閃兩次。",
+        "大約一秒，點一下就跳過，一次啟動只播一次。手機關掉動畫的話完全不會出現。"
+    ),
     "1.1.12" to listOf(
         "每日報告的第一名下面會多一行小字，講今天跟平常哪裡不一樣——某個人佔掉大半、有人是這週第一次聊到、連續幾天都跟同一個人聊、互動都在晚上、人數比平常多或少。",
         "一天只講一句，挑最反常的那件事。今天沒有特別的事就不講，不會每天塞一句廢話給你。",
@@ -15665,6 +15784,10 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.13" to listOf(
+        "Opening the app now has a proper opening screen: the mark, a progress bar and the one line about what this app is for. Android already draws an ink-navy launch image, and this sits right behind it, so it reads as one screen growing text rather than two flashes.",
+        "About a second, tap to skip, once per launch. It never appears if animations are switched off on your phone."
+    ),
     "1.1.12" to listOf(
         "One small line under the first name now tells you what was different about today \u2014 one person took most of it, someone you had not talked to all week, several days in a row with the same person, everything after 6 PM, more or fewer people than usual.",
         "Only one line a day, whichever is furthest from normal. On an ordinary day there is no line at all.",
