@@ -1496,9 +1496,11 @@ object DataRepository {
      * 開場畫面這次啟動播過了沒有。
      * ⚠️ 放在這裡（process 層）而不是 remember：旋轉、切深淺色、從設定頁回來
      *    都會重組，用 remember 的話每次都重播一次開場。
+     * ⚠️ 要等**淡出完**才設 true，而且要是 StateFlow：啟動時會自己跳出來的彈窗
+     *    （每日報告、分類、更新說明、更新已下載）都在等它。Dialog 有自己的視窗，
+     *    永遠疊在開場畫面上面，跟組合裡的先後順序無關。
      */
-    @Volatile
-    var splashPlayed = false
+    val splashDone = MutableStateFlow(false)
 
     var autoBackupEnabled = MutableStateFlow(false)
     var lastAutoBackupTime = MutableStateFlow(0L)
@@ -6112,10 +6114,14 @@ class MainActivity : ComponentActivity() {
             }
             AppColors.darkState.value = dark
             // 深色底配深色系統列圖示會看不見
+            // ⚠️ 開場畫面是墨藍底，期間一律用白色圖示。只能在這一處決定 ——
+            //    以前開場畫面自己也設一份，這個 SideEffect 重跑時就把它蓋回深色。
+            val splashDone by DataRepository.splashDone.collectAsState()
             val view = LocalView.current
             SideEffect {
-                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
-                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
+                val lightBars = !dark && splashDone
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = lightBars
+                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = lightBars
                 // ⚠️ 視窗底色也要跟著深淺模式。主題是固定的淺色，
                 //    深色模式下畫面還沒組好的瞬間（啟動、旋轉重建）會閃一片白。
                 window.setBackgroundDrawable(ColorDrawable(AppColors.Background.toArgb()))
@@ -6125,10 +6131,13 @@ class MainActivity : ComponentActivity() {
                     RelateStatsApp()
                     // 有新版時由 Play 跳出更新提示；更新之後跳出「這一版改了什麼」。
                     // 兩者都不會讓 App 連網，詳見各自的註解。
-                    InAppUpdateWatcher()
-                    WhatsNewGate()
+                    // ⚠️ 兩者都會開彈窗，要等開場播完才掛上去（見 splashDone 的註解）。
+                    if (splashDone) {
+                        InAppUpdateWatcher()
+                        WhatsNewGate()
+                    }
                     // ⚠️ 要放在最後 —— 它是蓋在整個畫面上的一層，先畫的會被壓在下面。
-                    //    「這一版改了什麼」也因此會等開場淡出後才看得到，順序是對的。
+                    //    但這只對同一個視窗裡的東西有效，蓋不住 Dialog。
                     LaunchSplash()
                 }
             }
@@ -6138,6 +6147,7 @@ class MainActivity : ComponentActivity() {
 
 /** 開場畫面停留多久（不含淡出）。再長會變成擋路，再短就看不清楚。 */
 private const val SPLASH_MS = 1100L
+private const val SPLASH_FADE_MS = 280
 
 /**
  * 開場畫面：墨藍底、記號、標語、一條進度條。
@@ -6150,8 +6160,10 @@ private const val SPLASH_MS = 1100L
  *    那是假的。底下那句是產品標語，它是真的。
  * ⚠️ 系統關掉動畫時（開發者選項的動畫比例 0，或無障礙的「移除動畫」）整個跳過。
  *    那個開關的意思就是「不要給我看這些」。
- * ⚠️ 期間要把系統列圖示強制轉白 —— 淺色模式下圖示是深色的，
- *    壓在墨藍底上會整排看不見。淡出後再按目前的深淺模式還原。
+ * ⚠️ 記號的大小與位置要跟系統那張對得起來，不然交接時會突然縮放一下：
+ *    Android 12 以上系統把圖示畫成 288dp、放在正中央；11 以下是
+ *    launch_background.xml 裡的 128dp。文字往下掛，不能把記號往上推。
+ * ⚠️ 期間系統列圖示要是白的，由 setContent 裡的 SideEffect 統一處理，不要在這裡設。
  * ⚠️ 進度條用白色不用配色的 accent：accent 會跟著使用者選的圖表配色換，
  *    不保證每一組在墨藍底上都看得見。
  */
@@ -6164,67 +6176,65 @@ fun LaunchSplash() {
                 view.context.contentResolver,
                 android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         }.getOrDefault(false)
-        mutableStateOf(!DataRepository.splashPlayed && !animOff)
+        mutableStateOf(!DataRepository.splashDone.value && !animOff)
     }
     var target by remember { mutableStateOf(0f) }
     val p by animateFloatAsState(target, tween(SPLASH_MS.toInt() - 150, easing = FastOutSlowInEasing), label = "splash")
 
     LaunchedEffect(Unit) {
         if (!show) {
-            DataRepository.splashPlayed = true
+            DataRepository.splashDone.value = true
             return@LaunchedEffect
         }
         target = 1f
         delay(SPLASH_MS)
         show = false
-        DataRepository.splashPlayed = true
     }
-    DisposableEffect(show) {
-        val w = (view.context as? Activity)?.window
-        if (show && w != null) {
-            WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = false
-            WindowCompat.getInsetsController(w, view).isAppearanceLightNavigationBars = false
-        }
-        onDispose {
-            if (w != null) {
-                val light = !AppColors.darkState.value
-                WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = light
-                WindowCompat.getInsetsController(w, view).isAppearanceLightNavigationBars = light
-            }
+    // 時間到或使用者點掉都走這裡：等淡出完才放行彈窗
+    LaunchedEffect(show) {
+        if (!show) {
+            delay(SPLASH_FADE_MS.toLong())
+            DataRepository.splashDone.value = true
         }
     }
 
-    AnimatedVisibility(visible = show, enter = fadeIn(tween(0)), exit = fadeOut(tween(280))) {
+    AnimatedVisibility(visible = show, enter = fadeIn(tween(0)), exit = fadeOut(tween(SPLASH_FADE_MS))) {
         val ink = Color(0xFF0F172A)
         Box(
             modifier = Modifier.fillMaxSize().background(ink)
                 // 點一下就跳過。不要有漣漪 —— 整片畫面亮一下很醜。
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                     show = false
-                    DataRepository.splashPlayed = true
                 },
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Image(
-                    painter = painterResource(R.drawable.ic_launcher_foreground),
-                    contentDescription = null,
-                    modifier = Modifier.size(132.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier.width(168.dp).height(3.dp)
-                        .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.16f))
+            val mark = if (Build.VERSION.SDK_INT >= 31) 288.dp else 128.dp
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier.requiredSize(mark)
+            )
+            Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(modifier = Modifier.weight(1f))
+                // 下半部從正中央開始。最大的圓半徑是 18/108，再留 32dp 的空隙
+                Column(
+                    modifier = Modifier.weight(1f).padding(top = mark / 6 + 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth(p).fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.9f)))
+                    Box(
+                        modifier = Modifier.width(168.dp).height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth(p).fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.9f)))
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        L.t(PRODUCT_TAGLINE, "See who your time actually goes to"),
+                        fontSize = T.Label, color = Color.White.copy(alpha = 0.6f),
+                        letterSpacing = 1.5.sp, maxLines = 1, softWrap = false
+                    )
                 }
-                Spacer(modifier = Modifier.height(18.dp))
-                Text(
-                    L.t(PRODUCT_TAGLINE, "See who your time actually goes to"),
-                    fontSize = T.Label, color = Color.White.copy(alpha = 0.6f),
-                    letterSpacing = 1.5.sp, maxLines = 1, softWrap = false
-                )
             }
         }
     }
@@ -6836,7 +6846,9 @@ fun MainAppContent(viewModel: RelateViewModel) {
             viewModel.pendingRecap.value = false
         }
     }
-    recapDay?.let { day ->
+    // ⚠️ 等開場播完才開（見 DataRepository.splashDone），不然會疊在開場畫面上
+    val splashDone by DataRepository.splashDone.collectAsState()
+    recapDay?.takeIf { splashDone }?.let { day ->
         RecapDialog(day, onDayChange = { recapDay = it }) {
             recapDay = null
             viewModel.setTimeFilter(DateFilter(FilterType.SPECIFIC_DAY, day + 12 * 3_600_000L))
@@ -9169,8 +9181,9 @@ fun OverviewView(viewModel: RelateViewModel) {
     var classifyDismissed by remember { mutableStateOf(false) }
     // 從「還沒分類」的通知點進來：直接開分類流程，不要只是把 App 叫到前景
     val pendingClassify by viewModel.pendingClassify.collectAsState()
-    LaunchedEffect(pendingClassify) {
-        if (pendingClassify) {
+    val splashDone by DataRepository.splashDone.collectAsState()
+    LaunchedEffect(pendingClassify, splashDone) {
+        if (pendingClassify && splashDone) {
             classifyDismissed = false
             showQuickClassify = true
             viewModel.pendingClassify.value = false
@@ -15648,6 +15661,10 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.15" to listOf(
+        "從每日報告或分類的通知點進來時，會等開場畫面播完才打開，不再兩個疊在一起。",
+        "開場畫面的記號不會再突然縮小，上方的時間和電量也看得清楚了。"
+    ),
     "1.1.14" to listOf(
         "「設定 → 偵測診斷 → 複製紀錄」貼給開發者時，裡面的聊天室名字會自動換成代號（像「聯絡人#317」），不會把真名帶出去。你自己在畫面上看還是原本的名字。"
     ),
@@ -15816,6 +15833,10 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.15" to listOf(
+        "Opening the daily report or tagging from a notification now waits for the opening screen to finish, so the two no longer overlap.",
+        "The mark on the opening screen no longer shrinks suddenly, and the clock and battery at the top stay readable."
+    ),
     "1.1.14" to listOf(
         "When you copy the detection log (Settings \u2192 Detection diagnostics) to send to the developer, chat names in it are now swapped for codes like \"Contact#317\", so real names never leave your phone. On your own screen they still show in full."
     ),
