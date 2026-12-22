@@ -1572,6 +1572,9 @@ object DataRepository {
     // 這是唯一能問出「服務到底看到什麼」的方法。
     val debugLog = MutableStateFlow<List<String>>(emptyList())
     private var lastLogLine = ""
+    private const val DBG_L = "\u2991"
+    private const val DBG_R = "\u2992"
+    private val DBG_RE = Regex("\u2991(.*?)\u2992")
 
     fun logDetect(line: String) {
         if (line == lastLogLine) return
@@ -1581,6 +1584,29 @@ object DataRepository {
     }
 
     fun clearDetectLog() { debugLog.value = emptyList(); lastLogLine = "" }
+
+    /**
+     * 診斷紀錄裡的聯絡人／聊天室名字，用這一對標記包起來。
+     *
+     * ⚠️ 偵測紀錄會寫進「服務到底看到什麼」——那一定包含真實的聊天室名字。
+     *    它只存在記憶體（不進備份），使用者自己在畫面上看是自己的資料、照舊顯示真名；
+     *    但「複製紀錄貼給開發者」這條路會把名字帶出這支手機，跟隱私權政策
+     *    「開發者也看不到」衝突。所以：**存進紀錄時把名字用標記包住**，
+     *    畫面上 dbgStrip 拿掉標記還原真名，複製時 dbgMask 換成穩定代號。
+     * ⚠️ 標記用 U+2991/2992（⦑⦒），正常名字不會有；萬一使用者名字真的有，
+     *    dbgStrip／dbgMask 也只是多還原一次，不會出錯。
+     */
+    fun dbgName(real: String): String = "$DBG_L$real$DBG_R"
+
+    /** 畫面上顯示：拿掉標記，露出真名（使用者看自己的資料） */
+    fun dbgStrip(line: String): String = line.replace(DBG_L, "").replace(DBG_R, "")
+
+    /** 複製出去：把標記包住的名字換成穩定代號，其餘（含堆疊）原封不動 */
+    fun dbgMask(line: String): String =
+        DBG_RE.replace(line) { m ->
+            val real = m.groupValues[1]
+            L.t("聯絡人#", "Contact#") + (Math.floorMod(real.hashCode(), 900) + 100)
+        }
 
     private val _wordFreq = MutableStateFlow<Map<String, Int>>(emptyMap())
     val wordFreq: StateFlow<Map<String, Int>> = _wordFreq.asStateFlow()
@@ -4274,7 +4300,7 @@ class ChatTrackerService : AccessibilityService() {
         if (!valid) {
             missStreak++
             DataRepository.logDetect(
-                "$appName 未採用 · 標題=${name ?: "(抓不到)"} · viewId=${hit.fromViewId} · " +
+                "$appName 未採用 · 標題=${name?.let { DataRepository.dbgName(it) } ?: "(抓不到)"} · viewId=${hit.fromViewId} · " +
                     "輸入框=${hit.hasEditText}" +
                     (if (hit.feedLike) " · 動態牆" else "") +
                     (if (hit.profileLike) " · 個人主頁" else "") +
@@ -4286,7 +4312,7 @@ class ChatTrackerService : AccessibilityService() {
 
         missStreak = 0
         DataRepository.beat()
-        DataRepository.logDetect("$appName 記錄中 · $name · viewId=${hit.fromViewId} · 輸入框=${hit.hasEditText}")
+        DataRepository.logDetect("$appName 記錄中 · ${DataRepository.dbgName(name!!)} · viewId=${hit.fromViewId} · 輸入框=${hit.hasEditText}")
         enterChat(name!!, appName)
     }
 
@@ -4507,10 +4533,10 @@ fun stripCallTimer(text: String): String {
         if (name == null || secs < 1L) return
         // 超過上限視為背景掛機，直接丟棄（記成上限值一樣會虛胖）
         if (secs > MAX_SESSION_SECONDS) {
-            DataRepository.logDetect("丟棄 · $name 累積 ${secs}s 超過上限")
+            DataRepository.logDetect("丟棄 · ${DataRepository.dbgName(name)} 累積 ${secs}s 超過上限")
             return
         }
-        DataRepository.logDetect("寫入 · $name ${secs}s（$app）")
+        DataRepository.logDetect("寫入 · ${DataRepository.dbgName(name)} ${secs}s（$app）")
 
         DataRepository.addInteraction(
             InteractionRecord(
@@ -12404,7 +12430,8 @@ fun DetectionDiagnosticsDialog(viewModel: RelateViewModel, onDismiss: () -> Unit
                     LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
                         items(log.reversed()) { line ->
                             Text(
-                                line, fontSize = T.Micro, color = AppColors.TextPrimary, lineHeight = 15.sp,
+                                // 畫面上是使用者自己的資料，顯示真名；複製出去才換代號
+                                DataRepository.dbgStrip(line), fontSize = T.Micro, color = AppColors.TextPrimary, lineHeight = 15.sp,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
                             )
                         }
@@ -12419,7 +12446,9 @@ fun DetectionDiagnosticsDialog(viewModel: RelateViewModel, onDismiss: () -> Unit
                         viewModel.readLastCrash()?.let { append("=== 上次閃退 ===\n").append(it).append("\n\n") }
                         append("=== 偵測紀錄 ===\n")
                         append(viewModel.debugLog.value.joinToString("\n"))
-                    }
+                        // ⚠️ 整包換代號再出去 —— 偵測紀錄裡的聊天室名字不能跟著貼給開發者。
+                        //    dbgMask 只動被標記包住的名字，堆疊與技術欄位不受影響。
+                    }.let { DataRepository.dbgMask(it) }
                     runCatching {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText(L.t("RelateStats 診斷", "RelateStats diagnostics"), text))
@@ -15619,6 +15648,9 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.14" to listOf(
+        "「設定 → 偵測診斷 → 複製紀錄」貼給開發者時，裡面的聊天室名字會自動換成代號（像「聯絡人#317」），不會把真名帶出去。你自己在畫面上看還是原本的名字。"
+    ),
     "1.1.13" to listOf(
         "打開 App 多了一個開場畫面：記號、一條進度條、產品那句話。系統原本就會畫一張墨藍底的啟動圖，這一層接在它後面，所以看起來是同一張畫面長出文字，不是閃兩次。",
         "大約一秒，點一下就跳過，一次啟動只播一次。手機關掉動畫的話完全不會出現。"
@@ -15784,6 +15816,9 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.14" to listOf(
+        "When you copy the detection log (Settings \u2192 Detection diagnostics) to send to the developer, chat names in it are now swapped for codes like \"Contact#317\", so real names never leave your phone. On your own screen they still show in full."
+    ),
     "1.1.13" to listOf(
         "Opening the app now has a proper opening screen: the mark, a progress bar and the one line about what this app is for. Android already draws an ink-navy launch image, and this sits right behind it, so it reads as one screen growing text rather than two flashes.",
         "About a second, tap to skip, once per launch. It never appears if animations are switched off on your phone."
