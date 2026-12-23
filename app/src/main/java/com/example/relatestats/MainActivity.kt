@@ -6117,9 +6117,11 @@ class MainActivity : ComponentActivity() {
             // ⚠️ 開場畫面是墨藍底，期間一律用白色圖示。只能在這一處決定 ——
             //    以前開場畫面自己也設一份，這個 SideEffect 重跑時就把它蓋回深色。
             val splashDone by DataRepository.splashDone.collectAsState()
+            // ⚠️ lightBars 要在 SideEffect **外面**算。寫在裡面的話這一層沒有讀到
+            //    splashDone，它變了也不會重組，圖示就永遠停在白色。
+            val lightBars = !dark && splashDone
             val view = LocalView.current
             SideEffect {
-                val lightBars = !dark && splashDone
                 WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = lightBars
                 WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = lightBars
                 // ⚠️ 視窗底色也要跟著深淺模式。主題是固定的淺色，
