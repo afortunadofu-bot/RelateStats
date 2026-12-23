@@ -554,8 +554,19 @@ data class DateFilter(
     }
 }
 
-enum class SortType(val label: String) { TIME(L.t("停留時間", "Time in chat")), MESSAGES(L.t("互動頻率", "Message count")) }
-enum class GroupFilter(val label: String) { ALL(L.t("全部", "All")), PERSON(L.t("個人", "1-on-1")), GROUP(L.t("群組", "Group")) }
+// ⚠️ 標籤一律用 get()。寫成建構參數的話只在類別第一次載入時算一次，切語言後會停在舊的那個語言。
+enum class SortType {
+    TIME, MESSAGES;
+    val label: String get() = if (this == TIME) L.t("停留時間", "Time in chat") else L.t("互動頻率", "Message count")
+}
+enum class GroupFilter {
+    ALL, PERSON, GROUP;
+    val label: String get() = when (this) {
+        ALL -> L.t("全部", "All")
+        PERSON -> L.t("個人", "1-on-1")
+        GROUP -> L.t("群組", "Group")
+    }
+}
 
 /** 去掉 emoji、標點、空白後的比對用名稱 */
 fun normalizeContactName(raw: String): String {
@@ -976,7 +987,10 @@ fun tokenizeForWordFreq(rawText: String): List<String> {
     }
     return out.filter { it.length >= 2 && it !in WORD_STOPWORDS }
 }
-enum class ContactSortType(val label: String) { NAME(L.t("名稱", "Name")), INTERACTIONS(L.t("互動量", "Activity")) }
+enum class ContactSortType {
+    NAME, INTERACTIONS;
+    val label: String get() = if (this == NAME) L.t("名稱", "Name") else L.t("互動量", "Activity")
+}
 
 // 用 Long 累加，避免資料量大時 Int 溢位
 // 單次停留上限，同時作為異常紀錄的判定門檻
@@ -1318,6 +1332,49 @@ fun weekdayLabel(zh: String): String = when (zh) {
     "六" -> L.t("六", "Sat")
     else -> zh
 }
+
+/**
+ * 「電話」與「未顯示來電者」的顯示名稱。
+ * ⚠️ 兩個都是**資料值**：「電話」寫在紀錄檔裡，「未顯示來電者」是下鑽名單的 key。
+ *    只能在印出來的那一刻換，不能改存的值，否則舊紀錄會對不上。
+ */
+const val UNKNOWN_CALLER = "未顯示來電者"
+fun appLabel(name: String): String = if (name == "電話") L.t("電話", "Phone") else name
+fun callerLabel(name: String): String = if (name == UNKNOWN_CALLER) L.t("未顯示來電者", "Unknown caller") else name
+
+/** 訊息長度級距。原始值跟著快取走，所以也是顯示時才換 */
+fun lengthLabel(zh: String): String = if (L.isEn) zh.replace(" 字", " chars") else zh
+
+/** 「調整區塊」清單上的名稱。英文要跟各區塊 Sec(...) 的標題一致 */
+fun sectionLabel(id: String, zh: String): String = if (!L.isEn) zh else when (id) {
+    "ov_kpi" -> "Key numbers"
+    "ov_apps" -> "By app"
+    "ov_cats" -> "By tag"
+    "ov_top" -> "Top 5 contacts"
+    "ov_msgtime" -> "Messages vs time"
+    "ov_group" -> "1-on-1 vs group"
+    "ov_lengths" -> "Message length"
+    "ov_calls" -> "Calls"
+    "delta" -> "vs last period"
+    "trend" -> "Daily trend"
+    "avg" -> "Daily average"
+    "contrib" -> "Days you chat"
+    "timeofday" -> "Time of day"
+    "heatmap" -> "Hours you chat"
+    "words" -> "Common words"
+    "conc" -> "Social concentration"
+    "weekday" -> "Weekday vs weekend"
+    "night" -> "Late-night chats"
+    "streaks" -> "Longest streaks"
+    "cross" -> "Cross-app contacts"
+    "persona" -> "Your social type"
+    "churn" -> "New people"
+    else -> zh
+}
+
+/** 「M/d（E）」：括號與星期都跟著語言 */
+fun dayWithWeekFormat(): SimpleDateFormat =
+    if (L.isEn) SimpleDateFormat("M/d (EEE)", Locale.US) else SimpleDateFormat("M/d（E）", Locale.TAIWAN)
 
 data class SocialPersona(val title: String, val description: String, val emoji: String) {
     companion object {
@@ -3254,7 +3311,7 @@ object DataRepository {
                 ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()
         return listOfNotNull(app?.takeIf { it.isNotBlank() }, name?.takeIf { it.isNotBlank() })
-            .joinToString(" › ").ifEmpty { "已選擇的位置" }
+            .joinToString(" › ").ifEmpty { L.t("已選擇的位置", "Selected location") }
     }
 
     private val uriRw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -5042,14 +5099,14 @@ class RelateViewModel : ViewModel() {
         rs.filter { it.isCall || it.isMissedCall || it.appName == "電話" }
             .groupBy {
                 val u = currentAliases[it.rawSenderName] ?: it.rawSenderName
-                if (u.isBlank() || isNonPersonContact(u)) "未顯示來電者" else u
+                if (u.isBlank() || isNonPersonContact(u)) UNKNOWN_CALLER else u
             }
 
     /** 通話對象名單：不排除非真人名稱，抓不到來電者的歸成「未顯示來電者」 */
     fun getCallLeaderboard(rs: List<InteractionRecord>, catsMap: Map<String, String>, currentAliases: Map<String, String>, availableCats: List<ContactCategory>): List<SenderStat> {
         val renamed = rs.map { r ->
             val u = currentAliases[r.rawSenderName] ?: r.rawSenderName
-            if (u.isBlank() || isNonPersonContact(u)) r.copy(rawSenderName = "未顯示來電者") else r
+            if (u.isBlank() || isNonPersonContact(u)) r.copy(rawSenderName = UNKNOWN_CALLER) else r
         }
         return mergeDuplicateStats(buildStats(renamed, catsMap, currentAliases, availableCats))
             .sortedByDescending { it.callCount }
@@ -5577,7 +5634,8 @@ class RelateViewModel : ViewModel() {
         val weekly = (7 downTo 0).map { back ->
             val end = now - back * 604_800_000L
             val start = end - 604_800_000L
-            val label = if (back == 0) L.t("本週", "This week") else "-" + back + "w"
+            // 八根柱子一根只有三十幾 dp 寬，"This week" 放不下會被切掉
+            val label = if (back == 0) L.t("本週", "Now") else "-" + back + "w"
             label to mine.count { it.timestamp in start..end && it.isIncoming && !it.isCall }
         }
 
@@ -6336,7 +6394,9 @@ fun RecapDialog(day: Long, onDayChange: (Long) -> Unit, onClose: () -> Unit) {
         DataRepository.interactions.value.minOfOrNull { it.timestamp }?.let { startOfDayMs(it) } ?: todayStart
     }
     val recap = remember(day) { DailyRecap.buildRecap(day + 12 * 3_600_000L) }
-    val dateText = remember(day) { SimpleDateFormat("M 月 d 日 EEEE", Locale.TAIWAN).format(Date(day)) }
+    val dateText = remember(day, L.isEn) {
+        (if (L.isEn) SimpleDateFormat("EEEE, MMMM d", Locale.US) else SimpleDateFormat("M 月 d 日 EEEE", Locale.TAIWAN)).format(Date(day))
+    }
     val maxH = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
     // ⚠️ 英文是接在句子中間用的（"Same as yesterday"），所以小寫
     val prevLabel = if (isToday) L.t("昨天", "yesterday") else L.t("前一天", "the day before")
@@ -6761,11 +6821,15 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     //    原本寫「洞察社交能量」，跟 App 其他地方、商店頁都對不起來。
     // %s 第三頁原本寫「四大分頁」而且列的是「總覽」—— 實際上有五個分頁，
     //    而且第一個叫「概況」。首次啟動就講錯名稱，使用者會找不到。
-    val titles = listOf(PRODUCT_TAGLINE, "資料只存在這支手機", "五個分頁在做什麼")
+    val titles = listOf(
+        L.t(PRODUCT_TAGLINE, "See who your time actually goes to"),
+        L.t("資料只存在這支手機", "Your data stays on this phone"),
+        L.t("五個分頁在做什麼", "What the five tabs do")
+    )
     val descs = listOf(
-        "RelateStats 把 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話的互動整理成圖表：跟誰聊最多、在哪個聊天室停留最久、什麼時段在聊。",
-        "需要「通知存取」與「無障礙服務」才能開始記錄，另外可以選擇開啟「使用紀錄存取」。開啟前都會先說明讀取哪些資料、怎麼開。App 沒有網路權限，資料無法離開這支手機，開發者也看不到。",
-        "【概況】今天與本週聊了多少、什麼時段在聊\n【排行】跟誰互動最多，可依標籤與平台篩選\n【分析】新出現的人、跟上期的變化、每日報告\n【聯絡人】合併跨平台帳號、設定標籤與暱稱\n【設定】備份還原、配色、深淺模式、權限"
+        L.t("RelateStats 把 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話的互動整理成圖表：跟誰聊最多、在哪個聊天室停留最久、什麼時段在聊。", "RelateStats turns your LINE, Messenger, Instagram, WhatsApp, Telegram, Threads and phone activity into charts: who you talk to most, which chats you stay in longest, and when you chat."),
+        L.t("需要「通知存取」與「無障礙服務」才能開始記錄，另外可以選擇開啟「使用紀錄存取」。開啟前都會先說明讀取哪些資料、怎麼開。App 沒有網路權限，資料無法離開這支手機，開發者也看不到。", "Recording needs Notification access and the Accessibility service. Usage access is optional. Before you turn each one on, the app explains what it reads and how to do it. The app has no internet permission, so it can't send your data anywhere, and the developer can't see it."),
+        L.t("【概況】今天與本週聊了多少、什麼時段在聊\n【排行】跟誰互動最多，可依標籤與平台篩選\n【分析】新出現的人、跟上期的變化、每日報告\n【聯絡人】合併跨平台帳號、設定標籤與暱稱\n【設定】備份還原、配色、深淺模式、權限", "Overview: how much you chatted today and this week, and when\nRanking: who you interact with most, filtered by tag or app\nInsights: new people, changes since last period, the daily report\nContacts: merge accounts across apps, set tags and nicknames\nSettings: backup and restore, colours, light or dark, permissions")
     )
     val icons = listOf(Icons.Rounded.Face, Icons.Rounded.Lock, Icons.AutoMirrored.Rounded.List)
 
@@ -6784,7 +6848,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         else Icon(icons[currentStep], contentDescription = null, modifier = Modifier.size(60.dp), tint = AppColors.BrandPrimary)
                     }
                     Spacer(modifier = Modifier.height(32.dp))
-                    Text(titles[currentStep], fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
+                    Text(titles[currentStep], fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, textAlign = TextAlign.Center)
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(descs[currentStep], fontSize = 15.sp, color = AppColors.TextSecondary, textAlign = TextAlign.Center, lineHeight = 24.sp)
                 }
@@ -7166,7 +7230,7 @@ fun TimeFilterSelector(
         if (currentFilter.type == FilterType.RANGE) {
             Spacer(modifier = Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf(false to "起", true to "迄").forEach { (isEnd, tag) ->
+                listOf(false to L.t("起", "From"), true to L.t("迄", "To")).forEach { (isEnd, tag) ->
                     val active = pickingEnd == isEnd
                     val ts = if (isEnd) currentFilter.endTimestamp else currentFilter.timestamp
                     Row(
@@ -7217,8 +7281,8 @@ fun TimeFilterSelector(
                         val isToday = DateFilter(FilterType.SPECIFIC_DAY, System.currentTimeMillis()).isSameDay(currentFilter.timestamp)
                         // 「今日」也要寫出是哪一天，否則截圖或回頭看都認不出來
                         val md = "${cal.get(Calendar.MONTH) + 1}/${cal.get(Calendar.DAY_OF_MONTH)}"
-                        val wd = listOf("日", "一", "二", "三", "四", "五", "六")[cal.get(Calendar.DAY_OF_WEEK) - 1]
-                        if (isToday) "今日 $md（$wd）" else "$md（$wd）"
+                        val wd = weekdayLabel(listOf("日", "一", "二", "三", "四", "五", "六")[cal.get(Calendar.DAY_OF_WEEK) - 1])
+                        if (isToday) L.t("今日 $md（$wd）", "Today $md ($wd)") else L.t("$md（$wd）", "$md ($wd)")
                     } else {
                         val startMs = getStartOfWeekTimestamp(currentFilter.timestamp, weekStartDay)
                         val endMs = getEndOfWeekTimestamp(currentFilter.timestamp, weekStartDay)
@@ -7228,7 +7292,7 @@ fun TimeFilterSelector(
                         val currentStartMs = getStartOfWeekTimestamp(System.currentTimeMillis(), weekStartDay)
                         // 一律顯示實際區間，才看得出「一週起始日」設定有沒有生效
                         val range = "${startCal.get(Calendar.MONTH) + 1}/${startCal.get(Calendar.DAY_OF_MONTH)} - ${endCal.get(Calendar.MONTH) + 1}/${endCal.get(Calendar.DAY_OF_MONTH)}"
-                        if (startMs == currentStartMs) "本週 $range" else range
+                        if (startMs == currentStartMs) L.t("本週 $range", "This week $range") else range
                     }
 
                     Text(dateText, color = AppColors.ActiveBlue, fontSize = T.Body, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -7299,7 +7363,7 @@ fun OverviewDetailDialog(
                         Column(modifier = Modifier.fillMaxWidth().background(AppColors.Background, RoundedCornerShape(8.dp)).padding(12.dp)) {
                             Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(stat.unifiedName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(callerLabel(stat.unifiedName), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     /**
                                      * ⚠️ 以前這一行的「⏳」寫的是 totalDurationSeconds ——
                                      *    那是**聊天室停留時間＋通話時間**的總和。
@@ -7309,9 +7373,9 @@ fun OverviewDetailDialog(
                                      */
                                     val stayed = (stat.totalDurationSeconds - stat.callDurationSeconds).coerceAtLeast(0L)
                                     val parts = buildList {
-                                        if (stat.msgCount > 0) add("💬 ${stat.msgCount} 則")
-                                        if (stat.callCount > 0) add("📞 ${stat.callCount} 通 " + formatDuration(stat.callDurationSeconds))
-                                        if (stayed > 0) add("⏳ 停留 " + formatDuration(stayed))
+                                        if (stat.msgCount > 0) add(L.t("💬 ${stat.msgCount} 則", "💬 ${stat.msgCount} msgs"))
+                                        if (stat.callCount > 0) add(L.t("📞 ${stat.callCount} 通 ", "📞 ${stat.callCount} calls ") + formatDuration(stat.callDurationSeconds))
+                                        if (stayed > 0) add(L.t("⏳ 停留 ", "⏳ in chat ") + formatDuration(stayed))
                                     }
                                     Text(parts.joinToString(" · ").ifBlank { L.t("沒有互動", "No activity") },
                                         fontSize = T.Label, color = AppColors.TextSecondary,
@@ -7494,9 +7558,9 @@ fun ServiceAlertBanner() {
 
     // (種類, 名稱, 少了什麼, 按鈕文字)
     val missing = buildList {
-        if (!notifOn) add(listOf("notif", "通知存取", "訊息不會記錄", "開啟通知存取"))
-        if (!accOn) add(listOf("access", "無障礙服務", "聊天室停留時間不會記錄", "開啟無障礙"))
-        if (!usageOn) add(listOf("usage", "使用紀錄存取", "看不到聊天 App 佔手機用量多少", "開啟使用紀錄"))
+        if (!notifOn) add(listOf("notif", L.t("通知存取", "Notification access"), L.t("訊息不會記錄", "messages aren't recorded"), L.t("開啟通知存取", "Notifications")))
+        if (!accOn) add(listOf("access", L.t("無障礙服務", "Accessibility service"), L.t("聊天室停留時間不會記錄", "time in chat isn't recorded"), L.t("開啟無障礙", "Accessibility")))
+        if (!usageOn) add(listOf("usage", L.t("使用紀錄存取", "Usage access"), L.t("看不到聊天 App 佔手機用量多少", "can't show chat apps' share of screen time"), L.t("開啟使用紀錄", "Usage")))
     }
     if (missing.isEmpty()) return
 
@@ -7515,7 +7579,7 @@ fun ServiceAlertBanner() {
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(L.t("未開啟：", "Off: ") + missing.joinToString("、") { it[1] } + L.t("　不開也能用，只是少了這部分數據", "　The app still works without it — you just lose this data"),
+            Text(L.t("未開啟：", "Off: ") + missing.joinToString(L.t("、", ", ")) { it[1] } + L.t("　不開也能用，只是少了這部分數據", "　The app still works without it — you just lose this data"),
                 fontSize = T.Micro, color = AppColors.TextTertiary, lineHeight = 15.sp, modifier = Modifier.weight(1f))
             Text(L.t("開啟 ›", "Open ›"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = AppColors.ActiveBlue,
                 maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
@@ -7537,7 +7601,7 @@ fun ServiceAlertBanner() {
         }
         Spacer(modifier = Modifier.height(5.dp))
         missing.forEach {
-            Text("「" + it[1] + L.t("」未開啟 → ", "\" is off → ") + it[2], fontSize = T.Label,
+            Text(L.t("「", "\"") + it[1] + L.t("」未開啟 → ", "\" is off → ") + it[2], fontSize = T.Label,
                 color = AppColors.WorkText.copy(alpha = 0.9f), lineHeight = 17.sp)
         }
         Spacer(modifier = Modifier.height(4.dp))
@@ -7676,7 +7740,7 @@ fun QuickClassifyDialog(
                     Text(
                         L.t("${current.msgCount} 則 · ${formatDuration(current.totalDurationSeconds)}", "${current.msgCount} msgs · ${formatDuration(current.totalDurationSeconds)}") +
                             (if (current.callCount > 0) L.t(" · ${current.callCount} 通", " · ${current.callCount} calls") else "") +
-                            " · " + current.appNames.joinToString("／"),
+                            " · " + current.appNames.joinToString(L.t("／", " · ")) { appLabel(it) },
                         fontSize = T.Label, color = AppColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -8114,7 +8178,7 @@ fun DonutChart(
                     val pctText = "${((sl.second.toFloat() / total) * 100).toInt()}%"
                     Text(pctText, fontSize = fitInHoleSp(pctText, fsc, 17f).sp,
                         fontWeight = FontWeight.Black, color = sl.third, maxLines = 1, softWrap = false)
-                    Text(sl.first, fontSize = fitInHoleSp(sl.first, fsc, 9f).sp, color = AppColors.TextSecondary,
+                    Text(appLabel(sl.first), fontSize = fitInHoleSp(appLabel(sl.first), fsc, 9f).sp, color = AppColors.TextSecondary,
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 } else {
                     Text(centerValue, fontSize = fitInHoleSp(centerValue, fsc, 17f).sp, fontWeight = FontWeight.Black,
@@ -8146,7 +8210,7 @@ fun DonutChart(
                 ) {
                     Box(modifier = Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(c))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(name, fontSize = T.Label,
+                    Text(appLabel(name), fontSize = T.Label,
                         color = if (on) c else AppColors.TextPrimary,
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -8330,7 +8394,7 @@ fun TrendChart(points: List<TrendPoint>, showDuration: Boolean) {
     }
     val max = points.maxOf { if (showDuration) it.durationSeconds else it.msgCount.toLong() }.coerceAtLeast(1L)
     var picked by remember { mutableStateOf<TrendPoint?>(null) }
-    val dayFmt = remember { SimpleDateFormat("M/d（E）", Locale.TAIWAN) }
+    val dayFmt = remember(L.isEn) { dayWithWeekFormat() }
     Column {
         // 選到的那天顯示在圖上方，不用另外跳對話框
         Box(modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
@@ -8403,7 +8467,7 @@ fun ContributionGrid(data: List<ContribDay>, weekStartDay: Int = Calendar.MONDAY
     val weekLabels = remember(weekStartDay) { rotatedWeekLabels(weekStartDay) }
 
     var picked by remember { mutableStateOf<ContribDay?>(null) }
-    val dayFmt = remember { SimpleDateFormat("M/d（E）", Locale.TAIWAN) }
+    val dayFmt = remember(L.isEn) { dayWithWeekFormat() }
 
     Column {
 
@@ -8631,7 +8695,7 @@ fun InsightsView(viewModel: RelateViewModel) {
                 FilterType.SPECIFIC_DAY -> L.t("這一天", "This day")
                 FilterType.WEEK -> L.t("這一週", "This week")
                 FilterType.RANGE -> L.t("這段期間", "This range")
-                FilterType.ALL -> "全期間"
+                FilterType.ALL -> L.t("全期間", "All time")
             }
         )
     }
@@ -8836,8 +8900,8 @@ fun InsightsView(viewModel: RelateViewModel) {
                                 L.t("顏色越深表示那天互動越多，點任一格會顯示當天的實際次數與聊天人數。\n\n", "Darker means more activity that day. Tap any cell for the actual count and how many people.\n\n") +
                                 L.t("跟「幾點在聊」的差別：\n", "How this differs from Hours you chat:\n") +
                                 L.t("這張看的是**日曆** —— 最近幾個月裡，哪幾天熱、哪幾天整片空白。\n", "This one is a calendar: over the last few months, which days were busy and which were empty.\n") +
-                                "那張看的是**時鐘** —— 一天二十四小時裡，哪幾個鐘頭熱。\n\n" +
-                                "整片偏白代表那段時間幾乎沒在用通訊軟體，或服務被關掉沒記錄到。"
+                                L.t("那張看的是**時鐘** —— 一天二十四小時裡，哪幾個鐘頭熱。\n\n", "That one is a clock: which hours of the day are busy.\n\n") +
+                                L.t("整片偏白代表那段時間幾乎沒在用通訊軟體，或服務被關掉沒記錄到。", "A mostly blank area means you barely used chat apps then, or the service was off and nothing was recorded.")
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(L.t("近 17 週", "Last 17 weeks"), fontSize = T.Label, color = AppColors.TextSecondary, maxLines = 1, softWrap = false)
@@ -8872,7 +8936,7 @@ fun InsightsView(viewModel: RelateViewModel) {
                                 L.t("0 = 每個人分到的注意力完全一樣；100 = 全部集中在一個人身上。\n\n", "0 means everyone gets exactly the same attention; 100 means it all goes to one person.\n\n") +
                                 L.t("一般人大約落在 50-70：有幾個很常聯絡的人，其餘偶爾往來。\n", "Most people land between 50 and 70: a few you talk to constantly, the rest now and then.\n") +
                                 L.t("數字偏高不代表不好，只代表你的社交圈很集中。\n\n", "A high number isn't bad — it just means your circle is concentrated.\n\n") +
-                                "第一名／前三名佔比則是直接看他們吃掉多少比例。"
+                                L.t("第一名／前三名佔比則是直接看他們吃掉多少比例。", "The top 1 and top 3 shares simply show how much of the total they take.")
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -9016,7 +9080,7 @@ fun InsightsView(viewModel: RelateViewModel) {
                                 L.t("怎麼算「新出現」", "What counts as new"),
                                 L.t("本期第一次出現在紀錄裡的人。\n\n", "People who appear in your records for the first time this period.\n\n") +
                                     L.t("判斷「新不新」必須回頭看完整歷史 —— 一個人是不是本期才第一次出現，", "Deciding what is new means looking at the whole history — whether someone really appears for the first time this period ") +
-                                    "只有看過去所有紀錄才知道；但列出來的範圍跟著上方的日期走。"
+                                    L.t("只有看過去所有紀錄才知道；但列出來的範圍跟著上方的日期走。", "— so all past records are checked. The list itself follows the date range above.")
                             )
                         }
                         // 新出現的人最常要做的動作就是「分個標籤」——
@@ -9035,7 +9099,7 @@ fun InsightsView(viewModel: RelateViewModel) {
                                             .combinedClickable(
                                                 onClick = { tagTarget = nm },
                                                 onLongClick = {
-                                                    drillInto("$nm 的互動") { r -> (aliases[r.rawSenderName] ?: r.rawSenderName) == nm }
+                                                    drillInto(L.t("$nm 的互動", "Activity with $nm")) { r -> (aliases[r.rawSenderName] ?: r.rawSenderName) == nm }
                                                 }
                                             )
                                             .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
@@ -9374,7 +9438,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                                 centerValue = if (mode == "TIME") formatDuration(totalTimeSec) else "$totalNotifs",
                                 onSliceClick = { appName ->
                                     val rs = filteredRecords.filter { it.appName == appName }
-                                    setActiveDetailDialog(L.t("$appName 互動對象", "People on $appName") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
+                                    setActiveDetailDialog(L.t("$appName 互動對象", "People on ${appLabel(appName)}") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
                                 }
                             )
                             Spacer(modifier = Modifier.height(6.dp))
@@ -9384,14 +9448,14 @@ fun OverviewView(viewModel: RelateViewModel) {
                     if (!pie) appStats.forEachIndexed { i, stat ->
                         val v = if (mode == "TIME") stat.totalDurationSeconds.toFloat() else stat.incomingCount.toFloat()
                         DataRow(
-                            name = stat.appName,
+                            name = appLabel(stat.appName),
                             dotColor = AppColors.Chart.at(i),
                             progress = if (total > 0f) v / total else 0f,
-                            primary = if (mode == "TIME") formatDuration(stat.totalDurationSeconds) else "${stat.incomingCount} 則",
+                            primary = if (mode == "TIME") formatDuration(stat.totalDurationSeconds) else L.t("${stat.incomingCount} 則", "${stat.incomingCount} msgs"),
                             secondary = if (mode == "TIME") L.t("${stat.incomingCount} 則", "${stat.incomingCount} msgs") else formatDuration(stat.totalDurationSeconds),
                             onClick = {
                                 val rs = filteredRecords.filter { it.appName == stat.appName }
-                                setActiveDetailDialog(L.t("${stat.appName} 互動對象", "People on ${stat.appName}") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
+                                setActiveDetailDialog(L.t("${stat.appName} 互動對象", "People on ${appLabel(stat.appName)}") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
                             }
                         )
                     }
@@ -9420,8 +9484,8 @@ fun OverviewView(viewModel: RelateViewModel) {
                     }
                     fun textOf(v: Long): String = when {
                         showTime -> formatDuration(v)
-                        showPeople -> "$v 位"
-                        else -> "$v 則"
+                        showPeople -> L.t("$v 位", "$v people")
+                        else -> L.t("$v 則", "$v msgs")
                     }
                     val maxV = catStats.maxOfOrNull { valueOf(it).toFloat() }?.coerceAtLeast(1f) ?: 1f
                     val sorted = catStats.sortedByDescending { valueOf(it) }
@@ -9446,7 +9510,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                                             val u = aliases[r.rawSenderName] ?: r.rawSenderName
                                             (categoriesMap[u] ?: ContactCategory.OTHER.id) == cat.id
                                         }
-                                        setActiveDetailDialog("${ContactCategory.displayLabel(cat)} 標籤內排行" to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
+                                        setActiveDetailDialog(L.t("${ContactCategory.displayLabel(cat)} 標籤內排行", "Ranking in ${ContactCategory.displayLabel(cat)}") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
                                     }
                                 }
                             )
@@ -9467,7 +9531,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                                     val u = aliases[r.rawSenderName] ?: r.rawSenderName
                                     (categoriesMap[u] ?: ContactCategory.OTHER.id) == stat.category.id
                                 }
-                                setActiveDetailDialog("${ContactCategory.displayLabel(stat.category)} 標籤內排行" to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
+                                setActiveDetailDialog(L.t("${ContactCategory.displayLabel(stat.category)} 標籤內排行", "Ranking in ${ContactCategory.displayLabel(stat.category)}") to viewModel.getDynamicLeaderboard(rs, categoriesMap, aliases, availableCats))
                             }
                         )
                     }
@@ -9490,7 +9554,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                             name = stat.unifiedName,
                             dotColor = if (stat.isGroup) AppColors.GroupText else stat.category.color,
                             progress = stat.msgCount / maxD,
-                            primary = "${stat.msgCount} 則",
+                            primary = L.t("${stat.msgCount} 則", "${stat.msgCount} msgs"),
                             secondary = formatDuration(stat.totalDurationSeconds),
                             badge = {
                                 Text("${i + 1}", fontSize = T.Micro, fontWeight = FontWeight.Black, color = AppColors.TextTertiary,
@@ -9621,8 +9685,8 @@ fun WeekHourHeatmapCard(grid: Array<IntArray>, weekStartDay: Int = Calendar.MOND
                     L.t("縱向是星期幾，顏色越深表示那個時段互動越多。\n", "Rows are weekdays; darker means more activity in that hour.\n") +
                     L.t("點任一格會顯示該時段的實際次數。\n\n", "Tap any cell to see the actual count for that hour.\n\n") +
                     L.t("跟「哪幾天在聊」的差別：\n", "How this differs from Days you chat:\n") +
-                    "那張看的是**日曆** —— 最近幾個月裡哪幾天熱。\n" +
-                    "這張看的是**時鐘** —— 不管哪一天，一天當中哪幾個鐘頭熱。"
+                    L.t("那張看的是**日曆** —— 最近幾個月裡哪幾天熱。\n", "That one is a calendar: which days in the last few months were busy.\n") +
+                    L.t("這張看的是**時鐘** —— 不管哪一天，一天當中哪幾個鐘頭熱。", "This one is a clock: which hours are busy, whatever the day.")
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(L.t("共 $total 次", "$total total"), fontSize = T.Label, color = AppColors.TextSecondary, maxLines = 1, softWrap = false)
@@ -9794,7 +9858,7 @@ fun scopeWords(
     range: Pair<Long, Long>?,
     rangeLabel: String
 ): WordScope {
-    if (range == null) return WordScope(all, "全期間", null, allTime = true)
+    if (range == null) return WordScope(all, L.t("全期間", "All time"), null, allTime = true)
     val from = DataRepository.epochDayOf(range.first)
     val to = DataRepository.epochDayOf(range.second)
     val sum = HashMap<String, Int>()
@@ -9802,8 +9866,8 @@ fun scopeWords(
         days[d]?.forEach { (w, c) -> sum[w] = (sum[w] ?: 0) + c }
     }
     val note = when {
-        since == 0 -> "常用詞從這一版才開始分日累積，之後才會有資料。現在先看「全部」。"
-        from < since -> "只統計 " + dayLabel(since) + " 之後的訊息（常用詞從那天才開始分日累積）。"
+        since == 0 -> L.t("常用詞從這一版才開始分日累積，之後才會有資料。現在先看「全部」。", "Daily word counts only started with this version, so there's no data for this range yet. Use \"All\" for now.")
+        from < since -> L.t("只統計 ${dayLabel(since)} 之後的訊息（常用詞從那天才開始分日累積）。", "Only counts messages after ${dayLabel(since)}, when daily word counts began.")
         else -> null
     }
     return WordScope(sum, rangeLabel, note)
@@ -10241,7 +10305,7 @@ fun ContactDetailDialog(
     val maxAct = (hourly.maxOfOrNull { it.score } ?: 0L).coerceAtLeast(1L)
     val avgAct = hourly.sumOf { it.score }.toFloat() / 24f
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
-    val weekNames = listOf("週日", "週一", "週二", "週三", "週四", "週五", "週六")
+    val weekNames = listOf(L.t("週日", "Sun"), L.t("週一", "Mon"), L.t("週二", "Tue"), L.t("週三", "Wed"), L.t("週四", "Thu"), L.t("週五", "Fri"), L.t("週六", "Sat"))
 
     AlertDialog(
         containerColor = AppColors.Surface, onDismissRequest = onDismiss,
@@ -10302,38 +10366,38 @@ fun ContactDetailDialog(
                 }
 
                 // ── 關係節奏 ──
-                DetailHead("關係節奏")
-                DetailLine("第一次互動", dateFmt.format(Date(insight.firstSeen)))
-                DetailLine("最近一次互動",
+                DetailHead(L.t("關係節奏", "Rhythm"))
+                DetailLine(L.t("第一次互動", "First contact"), dateFmt.format(Date(insight.firstSeen)))
+                DetailLine(L.t("最近一次互動", "Last contact"),
                     dateFmt.format(Date(insight.lastSeen)) +
-                        (if (insight.daysSinceLast == 0) "（今天）" else "（" + insight.daysSinceLast + " 天前）"),
+                        (if (insight.daysSinceLast == 0) L.t("（今天）", " (today)") else L.t("（${insight.daysSinceLast} 天前）", " (${insight.daysSinceLast} days ago)")),
                     if (insight.daysSinceLast > 30) AppColors.WorkText else AppColors.TextPrimary)
-                DetailLine("認識長度", insight.spanDays.toString() + " 天")
-                DetailLine("本期有互動的天數", insight.activeDays.toString() + " 天")
-                DetailLine("最長連續互動", insight.longestStreak.toString() + " 天",
+                DetailLine(L.t("認識長度", "Known for"), insight.spanDays.toString() + L.t(" 天", " days"))
+                DetailLine(L.t("本期有互動的天數", "Active days this period"), insight.activeDays.toString() + L.t(" 天", " days"))
+                DetailLine(L.t("最長連續互動", "Longest streak"), insight.longestStreak.toString() + L.t(" 天", " days"),
                     if (insight.longestStreak >= 7) AppColors.Positive else AppColors.TextPrimary)
                 if (insight.topHour >= 0) {
-                    DetailLine("最常聯絡時段", String.format(Locale.US, "%02d:00 - %02d:59", insight.topHour, insight.topHour))
+                    DetailLine(L.t("最常聯絡時段", "Busiest hour"), String.format(Locale.US, "%02d:00 - %02d:59", insight.topHour, insight.topHour))
                 }
-                if (insight.topWeekday in 0..6) DetailLine("最常聯絡星期", weekNames[insight.topWeekday])
+                if (insight.topWeekday in 0..6) DetailLine(L.t("最常聯絡星期", "Busiest weekday"), weekNames[insight.topWeekday])
 
                 // ── 平台分佈 ──
                 if (insight.platforms.isNotEmpty()) {
-                    DetailHead("從哪裡來")
+                    DetailHead(L.t("從哪裡來", "Which apps"))
                     val maxP = insight.platforms.maxOf { it.second }.toFloat().coerceAtLeast(1f)
                     insight.platforms.forEach { (app, n) ->
                         DataRow(
-                            name = app,
+                            name = appLabel(app),
                             dotColor = AppColors.AppBrands[app] ?: AppColors.TextSecondary,
                             progress = n / maxP,
-                            primary = n.toString() + " 筆"
+                            primary = n.toString() + L.t(" 筆", " records")
                         )
                     }
                 }
 
                 // ── 近 8 週趨勢 ──
                 if (insight.weekly.any { it.second > 0 }) {
-                    DetailHead("近 8 週訊息數")
+                    DetailHead(L.t("近 8 週訊息數", "Messages, last 8 weeks"))
                     val maxW = insight.weekly.maxOf { it.second }.coerceAtLeast(1)
                     // 跟其他圖表一致：點下去看得到那一週的實際數字
                     var pickedWeek by remember { mutableStateOf<Int?>(null) }
@@ -10426,7 +10490,7 @@ fun ContactDetailDialog(
                     DetailHead(L.t("群組成員發言排行", "Who talks most in this group"))
                     val maxSub = stat.subSenders.values.maxOrNull()?.toFloat()?.coerceAtLeast(1f) ?: 1f
                     stat.subSenders.toList().sortedByDescending { it.second }.take(15).forEach { (name, count) ->
-                        DataRow(name = name, dotColor = AppColors.GroupText, progress = count / maxSub, primary = count.toString() + " 則")
+                        DataRow(name = name, dotColor = AppColors.GroupText, progress = count / maxSub, primary = count.toString() + L.t(" 則", " msgs"))
                     }
                 }
             }
@@ -10696,7 +10760,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                                 .background(if (on) brand else AppColors.Background, RoundedCornerShape(14.dp))
                                 .clickable { viewModel.setAppFilter(app) }
                                 .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                                Text(app, color = if (on) Color.White else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(appLabel(app), color = if (on) Color.White else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -11062,7 +11126,7 @@ fun JunkReviewDialog(
                                                 append("　")
                                             }
                                             append(L.t("${e.count} 則", "${e.count} msgs"))
-                                            if (e.lastTs > 0L) append("　·　最近 ${dateFmt.format(Date(e.lastTs))}")
+                                            if (e.lastTs > 0L) append(L.t("　·　最近 ", "　·　latest ") + dateFmt.format(Date(e.lastTs)))
                                         },
                                         fontSize = T.Micro, color = AppColors.TextTertiary,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -11356,7 +11420,7 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                                 .background(if (on) brand else AppColors.Background, RoundedCornerShape(16.dp))
                                 .clickable { viewModel.setContactsAppFilter(app) }
                                 .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                                Text(app, color = if (on) Color.White else AppColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(appLabel(app), color = if (on) Color.White else AppColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -11852,11 +11916,11 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                 Column {
                     listOf(
                         // 改名、合併、看綁了哪些、取消綁定 —— 全部在「帳號與名稱」裡
-                        "\ud83d\udc65 帳號與名稱（改名、合併、取消綁定）" to "accounts",
-                        "\ud83c\udff7\ufe0f 設定標籤" to "tag",
+                        L.t("\ud83d\udc65 帳號與名稱（改名、合併、取消綁定）", "\ud83d\udc65 Accounts & names (rename, merge, unlink)") to "accounts",
+                        L.t("\ud83c\udff7\ufe0f 設定標籤", "\ud83c\udff7\ufe0f Set a tag") to "tag",
                         // 自動判斷難免出錯（LINE 群組常被當成個人），一定要能手動改
-                        (if (isGrp) "\ud83d\udc64 改成個人（不是群組）" else "\ud83d\udcac 改成群組聊天室") to "group",
-                        "\ud83d\uddd1\ufe0f 刪除這位聯絡人與其紀錄" to "delete"
+                        (if (isGrp) L.t("\ud83d\udc64 改成個人（不是群組）", "\ud83d\udc64 Change to a person (not a group)") else L.t("\ud83d\udcac 改成群組聊天室", "\ud83d\udcac Change to group chat")) to "group",
+                        L.t("\ud83d\uddd1\ufe0f 刪除這位聯絡人與其紀錄", "\ud83d\uddd1\ufe0f Delete this contact and their records") to "delete"
                     ).forEach { (label, action) ->
                         Text(
                             label,
@@ -12556,12 +12620,12 @@ fun RecordManagerDialog(viewModel: RelateViewModel, onDismiss: () -> Unit) {
                                 Text(name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     buildString {
-                                        append(rec.appName)
+                                        append(appLabel(rec.appName))
                                         append(" · ")
                                         append(fmt.format(Date(rec.timestamp)))
                                         if (rec.durationSeconds > 0) append(L.t(" · 停留 ${formatDuration(rec.durationSeconds)}", " · ${formatDuration(rec.durationSeconds)}"))
                                         if (rec.wordCount > 0) append(L.t(" · ${rec.wordCount} 字", " · ${rec.wordCount} chars"))
-                                        if (rec.isMissedCall) append(" · 未接來電")
+                                        if (rec.isMissedCall) append(L.t(" · 未接來電", " · Missed call"))
                                         else if (rec.isCall) append(" · " + callDirectionLabel(rec))
                                         rec.subSender?.let { append(" · $it") }
                                     },
@@ -12590,7 +12654,7 @@ fun RecordManagerDialog(viewModel: RelateViewModel, onDismiss: () -> Unit) {
             val ids = selected.toHashSet()
             records.filter { it.id in ids }
                 .groupBy { aliases[it.rawSenderName] ?: it.rawSenderName }
-                .map { (n, list) -> "$n　${list.size} 筆" }
+                .map { (n, list) -> "$n　" + L.t("${list.size} 筆", "${list.size} records") }
                 .sortedByDescending { it.length }
         }
         ConfirmDialog(
@@ -12905,7 +12969,7 @@ fun BlockedNamesDialog(viewModel: RelateViewModel, onDismiss: () -> Unit) {
 fun PaletteDialog(currentId: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     // ⚠️ 預覽要排滿七個，順序跟 ChartPalette.tags 一致。
     //    只放幾個的話看不出「標籤彼此分不分得開」，而那正是挑配色最想知道的事。
-    val sampleTags = listOf("伴侶", "家人", "朋友", "工作", "其他", "系統通知", "未分類")
+    val sampleTags = listOf(L.t("伴侶", "Partner"), L.t("家人", "Family"), L.t("朋友", "Friend"), L.t("工作", "Work"), L.t("其他", "Other"), L.t("系統通知", "System notice"), L.t("未分類", "Unsorted"))
     AlertDialog(
         containerColor = AppColors.Surface,
         onDismissRequest = onDismiss,
@@ -13078,7 +13142,7 @@ fun SectionOrderDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            label,
+                            sectionLabel(id, label),
                             fontSize = T.Body,
                             fontWeight = FontWeight.Medium,
                             color = if (isHidden) AppColors.TextTertiary else AppColors.TextPrimary,
@@ -13177,7 +13241,7 @@ fun CallsCard(calls: CallSummary, drill: (String, (InteractionRecord) -> Boolean
         // 總數：點下去看全部通話對象
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                .clickable { drill("通話對象") { r -> isCallRec(r) } },
+                .clickable { drill(L.t("通話對象", "Call contacts")) { r -> isCallRec(r) } },
             verticalAlignment = Alignment.Bottom
         ) {
             Text("${calls.total}", fontSize = 28.sp, fontWeight = FontWeight.Black, color = AppColors.TextPrimary,
@@ -13277,7 +13341,8 @@ fun LengthsCard(
             Text(L.t("平均 $avgWords 字／則", "avg $avgWords chars/msg"), fontSize = T.Micro, color = AppColors.TextTertiary, maxLines = 1, softWrap = false)
         }
         lengths.forEachIndexed { i, triple ->
-            val (label, count, pct) = triple
+            val (rawLabel, count, pct) = triple
+            val label = lengthLabel(rawLabel)
             // 五個級距對應的字數區間，點下去看是誰在傳這種長度的訊息
             val range = when (i) {
                 0 -> 1..5
@@ -13290,7 +13355,7 @@ fun LengthsCard(
                 name = label,
                 dotColor = AppColors.Chart.at(i),
                 progress = pct,
-                primary = "$count 則",
+                primary = L.t("$count 則", "$count msgs"),
                 secondary = "${(pct * 100).toInt()}%",
                 onClick = {
                     drill(L.t("$label 的訊息來自", "$label messages came from")) { r -> r.isIncoming && !r.isCall && r.wordCount in range }
@@ -13312,10 +13377,10 @@ fun GroupSplitCard(split: GroupSplit, drill: (String, (InteractionRecord) -> Boo
         ) { L.t("$it 則", "$it msgs") }
         Spacer(modifier = Modifier.height(10.dp))
         SplitBar(
-            "群組停留", split.groupDuration, "個人停留", split.personDuration,
+            L.t("群組停留", "Group time"), split.groupDuration, L.t("個人停留", "1-on-1 time"), split.personDuration,
             AppColors.Chart.at(0).copy(alpha = 0.7f), AppColors.Chart.at(2).copy(alpha = 0.7f),
-            onLeftClick = { drill("群組停留") { r -> r.isGroup && r.durationSeconds > 0 } },
-            onRightClick = { drill("個人停留") { r -> !r.isGroup && r.durationSeconds > 0 } }
+            onLeftClick = { drill(L.t("群組停留", "Group time")) { r -> r.isGroup && r.durationSeconds > 0 } },
+            onRightClick = { drill(L.t("個人停留", "1-on-1 time")) { r -> !r.isGroup && r.durationSeconds > 0 } }
         ) { formatDuration(it) }
     }
 }
@@ -13405,6 +13470,7 @@ fun rotatedWeekLabels(weekStartDay: Int): List<String> {
 /** 平台名縮寫：清單列的空間有限，Instagram/Messenger 全名會把名字擠掉 */
 fun shortAppName(name: String): String = when (name) {
     "Instagram" -> "IG"
+    "電話" -> appLabel(name)
     "Messenger" -> "Messenger"
     "Facebook" -> "FB"
     "WhatsApp" -> "WA"
@@ -14383,14 +14449,14 @@ fun AdvancedDataManagerDialog(viewModel: RelateViewModel, onDismiss: () -> Unit)
     var previewRange by remember { mutableStateOf<Triple<String, Long, Long>?>(null) }
 
     fun scopeRange(scope: String, day: Long = System.currentTimeMillis()): Triple<String, Long, Long> = when (scope) {
-        "TODAY" -> Triple("清除今日資料", startOfDayMs(day), startOfDayMs(day) + 86_399_999L)
+        "TODAY" -> Triple(L.t("清除今日資料", "Clear today's data"), startOfDayMs(day), startOfDayMs(day) + 86_399_999L)
         "WEEK" -> Triple(
-            "清除本週資料",
+            L.t("清除本週資料", "Clear this week's data"),
             getStartOfWeekTimestamp(day, weekStartDay),
             getEndOfWeekTimestamp(day, weekStartDay)
         )
-        "DAY" -> Triple("清除該日資料", startOfDayMs(day), startOfDayMs(day) + 86_399_999L)
-        else -> Triple("清除全部的互動紀錄", 0L, Long.MAX_VALUE)
+        "DAY" -> Triple(L.t("清除該日資料", "Clear that day's data"), startOfDayMs(day), startOfDayMs(day) + 86_399_999L)
+        else -> Triple(L.t("清除全部的互動紀錄", "Clear all activity records"), 0L, Long.MAX_VALUE)
     }
 
     if (showDatePicker) {
@@ -14730,15 +14796,16 @@ fun SettingsView(viewModel: RelateViewModel) {
                             "這個 App 沒有網路權限，傳不出去。\n\n" +
                             "現在還在上架前的封閉測試，這是報名表：\n" + RELATESTATS_BETA_URL
                     else
-                        "RelateStats：$PRODUCT_TAGLINE。\n" +
-                            "訊息、停留時間、每日報告一次看完，資料只存在自己的手機。\n" + RELATESTATS_SHARE_URL
+                        L.t("RelateStats：$PRODUCT_TAGLINE。\n", "RelateStats: See who your time actually goes to.\n") +
+                            L.t("訊息、停留時間、每日報告一次看完，資料只存在自己的手機。\n",
+                                "Messages, time in chat and a daily report in one place, and your data stays on your own phone.\n") + RELATESTATS_SHARE_URL
                     runCatching {
                         context.startActivity(Intent.createChooser(
                             Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT, "RelateStats")
                                 putExtra(Intent.EXTRA_TEXT, text)
-                            }, "分享給朋友"))
+                            }, L.t("分享給朋友", "Share with a friend")))
                     }
                 }
             }
@@ -15225,7 +15292,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                 // 網址空著的那條路不要出現，不然點了沒反應
                 when (it.title) {
                     L.t("許願新功能", "Request a feature") -> WISHLIST_FORM_URL.isNotBlank()
-                    "看大家的願望" -> WISHLIST_BOARD_URL.isNotBlank()
+                    L.t("看大家的願望", "See everyone's wishes") -> WISHLIST_BOARD_URL.isNotBlank()
                     else -> true
                 }
             }
@@ -15663,6 +15730,10 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.16" to listOf(
+        "英文介面補上漏翻的地方：權限說明、第一次開啟的介紹、日期、聯絡人詳細資料與選單。中文介面的文字沒有變。",
+        "切換語言之後，篩選與排序的按鈕會馬上跟著換，不用重開 App。"
+    ),
     "1.1.15" to listOf(
         "從每日報告或分類的通知點進來時，會等開場畫面播完才打開，不再兩個疊在一起。",
         "開場畫面的記號不會再突然縮小，上方的時間和電量也看得清楚了。"
@@ -15835,6 +15906,10 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.16" to listOf(
+        "Filled in the English text that was still missing: permission explanations, the first-run introduction, dates, contact details and menus.",
+        "After switching language, the filter and sort buttons change right away, with no need to restart the app."
+    ),
     "1.1.15" to listOf(
         "Opening the daily report or tagging from a notification now waits for the opening screen to finish, so the two no longer overlap.",
         "The mark on the opening screen no longer shrinks suddenly, and the clock and battery at the top stay readable."
@@ -16200,9 +16275,9 @@ fun openPermissionSettings(context: Context, kind: String) {
      *    使用者卡住的幾乎都是這一步（尤其無障礙要先進「已安裝的應用程式」）。
      */
     val hint = when (kind) {
-        "notif" -> "找到「RelateStats 通知監聽」，把開關打開"
-        "access" -> "往下找「已安裝的應用程式」→「RelateStats 停留時間監測」→ 打開開關"
-        else -> "在清單裡找「RelateStats」，打開「允許使用記錄存取權」"
+        "notif" -> L.t("找到「RelateStats 通知監聽」，把開關打開", "Find \"RelateStats notification listener\" and turn it on")
+        "access" -> L.t("往下找「已安裝的應用程式」→「RelateStats 停留時間監測」→ 打開開關", "Installed apps → \"RelateStats chat-time monitor\" → turn it on")
+        else -> L.t("在清單裡找「RelateStats」，打開「允許使用記錄存取權」", "Find \"RelateStats\" and turn on \"Permit usage access\"")
     }
     val ok = (direct != null && runCatching { context.startActivity(direct) }.isSuccess) ||
         runCatching { context.startActivity(listIntent) }.isSuccess
@@ -16216,26 +16291,27 @@ fun openPermissionSettings(context: Context, kind: String) {
  *    讀什麼、拿來做什麼、存在哪、會不會分享，而且要使用者主動按「同意」。
  *    只寫在隱私權政策、或引導頁的一句話都不算數。
  * ⚠️ 所有開權限的入口都要走這裡（設定頁、概況頁的警告卡）。新增入口時不要直接 startActivity。
+ * ⚠️ 英文要跟 values-en/strings.xml 的 accessibility_desc 與服務名稱一致，改一邊要改另一邊。
  * ⚠️ 文字要跟 docs/play/SUBMISSION.md 的申報內容、docs/privacy-policy.html 一致 —— 審核會對照。
  */
 @Composable
 fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () -> Unit) {
     val (title, items) = when (kind) {
-        "notif" -> "通知存取" to listOf(
-            "會讀取" to "LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話 App 的通知：寄件人名稱、App 名稱、時間與訊息文字。",
-            "用來" to "計算你跟每個人的訊息數、聊天時段與常用詞。",
-            "訊息文字" to "只拆成詞並累計次數，不保存訊息原文。",
-            "其他 App" to "的通知會直接略過，不記錄。"
+        "notif" -> L.t("通知存取", "Notification access") to listOf(
+            L.t("會讀取", "Reads") to L.t("LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話 App 的通知：寄件人名稱、App 名稱、時間與訊息文字。", "Notifications from LINE, Messenger, Instagram, WhatsApp, Telegram, Threads and the phone app: sender name, app name, time and message text."),
+            L.t("用來", "Used to") to L.t("計算你跟每個人的訊息數、聊天時段與常用詞。", "Count messages per person, when you chat, and common words."),
+            L.t("訊息文字", "Message text") to L.t("只拆成詞並累計次數，不保存訊息原文。", "Only split into words and counted. The original message is never stored."),
+            L.t("其他 App", "Other apps") to L.t("的通知會直接略過，不記錄。", "Their notifications are skipped and never recorded.")
         )
-        "access" -> "無障礙服務" to listOf(
-            "會讀取" to "你開著 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時，畫面頂端的聊天室名稱。",
-            "用來" to "計算你在每個聊天室停留多久。",
-            "不會" to "保存訊息內容，也不會操作手機、代替你點擊或輸入。在其他 App 裡不運作。",
-            "說明" to "本 App 不是身障輔助工具，只借用無障礙服務辨識你正在看哪個聊天室。"
+        "access" -> L.t("無障礙服務", "Accessibility service") to listOf(
+            L.t("會讀取", "Reads") to L.t("你開著 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時，畫面頂端的聊天室名稱。", "The chat title at the top of the screen while you use LINE, Messenger, Instagram, WhatsApp, Telegram, Threads or the phone app."),
+            L.t("用來", "Used to") to L.t("計算你在每個聊天室停留多久。", "Measure how long you spend in each chat."),
+            L.t("不會", "Never") to L.t("保存訊息內容，也不會操作手機、代替你點擊或輸入。在其他 App 裡不運作。", "Stores message content, operates your phone, or taps and types for you. It does nothing in other apps."),
+            L.t("說明", "Note") to L.t("本 App 不是身障輔助工具，只借用無障礙服務辨識你正在看哪個聊天室。", "This app is not an accessibility aid. It only uses the service to tell which chat you are looking at.")
         )
-        else -> "使用紀錄存取" to listOf(
-            "會讀取" to "各 App 在前景使用的時間長度。",
-            "用來" to "計算聊天 App 佔你手機總使用時間的比例。"
+        else -> L.t("使用紀錄存取", "Usage access") to listOf(
+            L.t("會讀取", "Reads") to L.t("各 App 在前景使用的時間長度。", "How long each app is used in the foreground."),
+            L.t("用來", "Used to") to L.t("計算聊天 App 佔你手機總使用時間的比例。", "Work out what share of your screen time goes to chat apps.")
         )
     }
 
@@ -16249,24 +16325,24 @@ fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () 
      */
     val steps = when (kind) {
         "notif" -> listOf(
-            "按下面的「同意並前往設定」。Android 11 以上會直接開到 RelateStats 這一頁；舊一點的系統會開一份清單，在裡面找「RelateStats 通知監聽」。",
-            "把開關打開。",
-            "系統跳出確認視窗時按「允許」。",
-            "按返回鍵回到 RelateStats 就完成了。"
+            L.t("按下面的「同意並前往設定」。Android 11 以上會直接開到 RelateStats 這一頁；舊一點的系統會開一份清單，在裡面找「RelateStats 通知監聽」。", "Tap \"Agree and open settings\" below. On Android 11 and later it opens the RelateStats page directly; older versions show a list, where you pick \"RelateStats notification listener\"."),
+            L.t("把開關打開。", "Turn the switch on."),
+            L.t("系統跳出確認視窗時按「允許」。", "When the system asks you to confirm, tap \"Allow\"."),
+            L.t("按返回鍵回到 RelateStats 就完成了。", "Go back to RelateStats and you're done.")
         )
         "access" -> listOf(
-            "按下面的「同意並前往設定」，會跳到系統的「無障礙」頁（三星機型叫「協助工具」）。",
-            "往下滑，點「已安裝的應用程式」（有些機型叫「已下載的應用程式」或「已安裝的服務」）。",
-            "在清單裡找到「RelateStats 停留時間監測」，點進去。若清單裡出現兩個，要開的是名稱後面「沒有」（開發版）三個字的那一個。",
-            "把最上面那個開關打開。",
-            "系統會跳出一個警告視窗，按「允許」或「確定」。",
-            "按返回鍵回到 RelateStats，「設定 → 服務」那一列會變成已開啟。"
+            L.t("按下面的「同意並前往設定」，會跳到系統的「無障礙」頁（三星機型叫「協助工具」）。", "Tap \"Agree and open settings\" below to open the system Accessibility page."),
+            L.t("往下滑，點「已安裝的應用程式」（有些機型叫「已下載的應用程式」或「已安裝的服務」）。", "Scroll down and tap \"Installed apps\" (called \"Downloaded apps\" or \"Installed services\" on some phones)."),
+            L.t("在清單裡找到「RelateStats 停留時間監測」，點進去。若清單裡出現兩個，要開的是名稱後面「沒有」（開發版）三個字的那一個。", "Find \"RelateStats chat-time monitor\" and open it. If there are two, choose the one without \"(Dev)\" after its name."),
+            L.t("把最上面那個開關打開。", "Turn on the switch at the top."),
+            L.t("系統會跳出一個警告視窗，按「允許」或「確定」。", "The system shows a warning. Tap \"Allow\" or \"OK\"."),
+            L.t("按返回鍵回到 RelateStats，「設定 → 服務」那一列會變成已開啟。", "Go back to RelateStats. The row under Settings → Services will show it as on.")
         )
         else -> listOf(
-            "按下面的「同意並前往設定」，會跳到系統的「使用資訊存取權」清單。",
-            "在清單裡找到「RelateStats」，點進去。",
-            "把「允許使用記錄存取權」打開。",
-            "按返回鍵回到 RelateStats 就完成了。"
+            L.t("按下面的「同意並前往設定」，會跳到系統的「使用資訊存取權」清單。", "Tap \"Agree and open settings\" below to open the system Usage access list."),
+            L.t("在清單裡找到「RelateStats」，點進去。", "Find \"RelateStats\" in the list and open it."),
+            L.t("把「允許使用記錄存取權」打開。", "Turn on \"Permit usage access\"."),
+            L.t("按返回鍵回到 RelateStats 就完成了。", "Go back to RelateStats and you're done.")
         )
     }
 
@@ -16278,7 +16354,7 @@ fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () 
      *    使用紀錄存取同理。不要再花時間找繞過去的方法。
      */
     val stepNote = if (kind == "usage") null
-    else "這項權限 Android 規定只能在系統設定裡開，App 沒辦法用彈窗代替。下面照著按就好。"
+    else L.t("這項權限 Android 規定只能在系統設定裡開，App 沒辦法用彈窗代替。下面照著按就好。", "Android only lets you turn this on in system settings; an app can't do it with a popup. Just follow these steps.")
     AlertDialog(
         containerColor = AppColors.Surface,
         onDismissRequest = onDismiss,
@@ -16457,18 +16533,18 @@ const val FEEDBACK_EMAIL = "celine.fu.work@gmail.com"
 @Composable
 fun FeedbackDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val kinds = listOf("問題回報", "功能建議", "數字不對", "其他")
+    val kinds = listOf(L.t("問題回報", "Bug report"), L.t("功能建議", "Feature idea"), L.t("數字不對", "Wrong numbers"), L.t("其他", "Other"))
     var kind by remember { mutableStateOf(kinds[0]) }
     var text by remember { mutableStateOf("") }
     val deviceInfo = remember {
-        "裝置：" + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
-            "\nAndroid：" + android.os.Build.VERSION.RELEASE + "（API " + android.os.Build.VERSION.SDK_INT + "）" +
-            "\nApp：v" + APP_VERSION
+        L.t("裝置：", "Device: ") + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
+            L.t("\nAndroid：", "\nAndroid: ") + android.os.Build.VERSION.RELEASE + L.t("（API ", " (API ") + android.os.Build.VERSION.SDK_INT + L.t("）", ")") +
+            L.t("\nApp：v", "\nApp: v") + APP_VERSION
     }
     fun send() {
         val body = text.trim() + "\n\n———\n" + deviceInfo
         val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + FEEDBACK_EMAIL)).apply {
-            putExtra(Intent.EXTRA_SUBJECT, "RelateStats 回饋：$kind")
+            putExtra(Intent.EXTRA_SUBJECT, L.t("RelateStats 回饋：$kind", "RelateStats feedback: $kind"))
             putExtra(Intent.EXTRA_TEXT, body)
         }
         val ok = runCatching { context.startActivity(mail) }.isSuccess
@@ -16532,8 +16608,8 @@ fun FeedbackDialog(onDismiss: () -> Unit) {
 /** 通話那一列要寫「誰打的」。抓不到方向就只寫「通話」，不要猜。 */
 fun callDirectionLabel(r: InteractionRecord): String = when (r.callDirection) {
     1 -> L.t("對方打來", "Incoming")
-    2 -> "我打出去"
-    else -> "通話"
+    2 -> L.t("我打出去", "Outgoing")
+    else -> L.t("通話", "Call")
 }
 
 fun isNotificationServiceEnabled(context: Context): Boolean {
