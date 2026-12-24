@@ -10216,7 +10216,7 @@ fun TopWordsCard(scope: WordScope, wordSenders: Map<String, Map<String, Int>> = 
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("「$w」", fontSize = T.Body, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
+                        Text(L.t("「$w」", "\"$w\""), fontSize = T.Body, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                         Text(L.t("$c 次 · 佔榜上 $share%", "$c times · $share% of the board"), fontSize = T.Label, fontWeight = FontWeight.Bold, color = AppColors.Chart.primary, maxLines = 1, softWrap = false)
                     }
                     // 誰傳的。⚠️ 只有 v3.20 之後收到的訊息才有這份資料 ——
@@ -12161,7 +12161,7 @@ fun ReleaseNotesDialog(onDismiss: () -> Unit) {
                                 // 回報問題時最常漏掉的就是版本、機型、Android 版本
                                 val info = "RelateStats v$APP_VERSION\n" +
                                     Build.MANUFACTURER + " " + Build.MODEL + "\n" +
-                                    "Android " + Build.VERSION.RELEASE + "（SDK " + Build.VERSION.SDK_INT + "）"
+                                    "Android " + Build.VERSION.RELEASE + L.t("（SDK ", " (SDK ") + Build.VERSION.SDK_INT + L.t("）", ")")
                                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
                                     ?.setPrimaryClip(android.content.ClipData.newPlainText(L.t("RelateStats 版本", "RelateStats version"), info))
                                 Toast.makeText(context, L.t("已複製版本與裝置資訊", "Version and device info copied"), Toast.LENGTH_SHORT).show()
@@ -12225,7 +12225,7 @@ fun BatchMergeDialog(names: List<String>, onPick: (String) -> Unit, onDismiss: (
         text = {
             Column {
                 Text(
-                    L.t("合併不是刪除：其他名字會變成這個人底下的帳號，紀錄跟著走。", "Merging is not deleting: the other names become accounts under this person, and their records follow.") +
+                    L.t("合併不是刪除：其他名字會變成這個人底下的帳號，紀錄跟著走。", "Merging is not deleting: the other names become accounts under this person, and their records follow. ") +
                         L.t("綁錯了到「帳號與名稱」可以逐一取消綁定，設定頁也有「復原」。", "Linked the wrong one? Unlink them one by one in Accounts & names, or use Undo in Settings."),
                     fontSize = T.Micro, color = AppColors.TextTertiary, lineHeight = 16.sp,
                     modifier = Modifier.padding(bottom = 10.dp)
@@ -12255,7 +12255,7 @@ fun BatchMergeDialog(names: List<String>, onPick: (String) -> Unit, onDismiss: (
                 onClick = { onPick(keep) }, enabled = keep.isNotBlank() && names.size > 1,
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.BrandPrimary),
                 shape = RoundedCornerShape(10.dp)
-            ) { Text(L.t("全部併進「", "Merge all into \"") + keep.take(8) + "」", maxLines = 1, softWrap = false) }
+            ) { Text(L.t("全部併進「", "Merge all into \"") + keep.take(8) + L.t("」", "\""), maxLines = 1, softWrap = false) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(L.t("取消", "Cancel"), color = AppColors.TextSecondary) } }
     )
@@ -12490,15 +12490,15 @@ fun DetectionDiagnosticsDialog(viewModel: RelateViewModel, onDismiss: () -> Unit
                     color = AppColors.TextPrimary, lineHeight = 18.sp
                 )
                 Text(
-                    L.t("停留時間靠無障礙服務判斷「你正開著哪個聊天室」，中間有三個可能卡住的環節：", "Time in chat relies on the accessibility service knowing which chat is open, and there are three places it can get stuck:") +
-                    L.t("服務沒開、抓不到聊天室標題、或標題被判定成不是聊天室。", "The service is off, the chat title can't be read, or the title was judged not to be a chat.") +
+                    L.t("停留時間靠無障礙服務判斷「你正開著哪個聊天室」，中間有三個可能卡住的環節：", "Time in chat relies on the accessibility service knowing which chat is open, and there are three places it can get stuck: ") +
+                    L.t("服務沒開、抓不到聊天室標題、或標題被判定成不是聊天室。", "The service is off, the chat title can't be read, or the title was judged not to be a chat. ") +
                     L.t("下方紀錄會逐筆寫出每個畫面的判定結果，看得出卡在哪一步。", "The log below records the verdict for each screen, so you can see where it stops."),
                     fontSize = T.Label, color = AppColors.TextSecondary, lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    L.t("測法：開著這個 App，切到 LINE / Instagram 打開一個聊天室停留幾秒，再回來看下方紀錄。", "To test: leave this app open, switch to LINE or Instagram, sit in a chat for a few seconds, then come back and read the log below.") +
+                    L.t("測法：開著這個 App，切到 LINE / Instagram 打開一個聊天室停留幾秒，再回來看下方紀錄。", "To test: leave this app open, switch to LINE or Instagram, sit in a chat for a few seconds, then come back and read the log below. ") +
                     L.t("看不懂也沒關係 —— 按「複製紀錄」整包貼給開發者即可。", "It doesn't matter if it means nothing to you — tap Copy log and send the lot to the developer."),
                     fontSize = T.Label, color = AppColors.TextSecondary, lineHeight = 17.sp
                 )
