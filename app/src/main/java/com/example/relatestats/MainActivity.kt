@@ -9633,6 +9633,17 @@ fun OverviewView(viewModel: RelateViewModel) {
                             }
                         )
                     }
+                    // 分享圖：只有關係和比例，沒有名字（見 ShareCard.kt）
+                    val shareData = remember(catStats, filter, weekStartDay, L.isEn, AppColors.darkState.value) {
+                        buildShareCardData(catStats, filter, weekStartDay)
+                    }
+                    if (shareData != null) {
+                        var showShareCard by remember { mutableStateOf(false) }
+                        TextButton(onClick = { showShareCard = true }, modifier = Modifier.align(Alignment.End)) {
+                            Text(L.t("做成分享圖（沒有名字）", "Make a shareable image (no names)"), fontSize = T.Label, fontWeight = FontWeight.Bold)
+                        }
+                        if (showShareCard) ShareCardDialog(shareData) { showShareCard = false }
+                    }
                 }
             })
         }
@@ -13855,7 +13866,7 @@ val USER_GUIDE = listOf(
             "跳出提示後是背景下載，下載期間 App 照常可以用，載完才問你要不要重啟安裝。⚠️ 這是問手機上的 Play 商店 App，不是 RelateStats 自己連網 —— 它沒有網路權限。只有從 Play 商店安裝的版本才會有這個提示。",
             "更新完也不會每次都跳說明，只有改動比較大的版本才會。每一版改了什麼都在「設定 → 關於 → 更新紀錄」。",
             "「關於 → 請我喝杯咖啡」會開贊助頁，那杯咖啡是贊助作者。這個 App 不收費，也沒有任何付費功能，請不請都一樣好用。",
-            "「設定 → 分享給朋友」會用系統分享把介紹文字傳出去。封閉測試期間傳的是報名表連結（商店頁還沒上線，傳商店連結朋友只會看到找不到頁面）；正式上架後會換成 Play 商店連結。",
+            "「設定 → 分享給朋友」會用系統分享把介紹文字和 Play 商店連結傳出去。想分享自己的結果，到概況的「標籤分佈」按「做成分享圖」：圖上只有各種關係的比例，沒有任何人的名字，分享前會先給你看。",
             "概況頁的「通話統計」會顯示總通數與總時長。點「點看是誰」或任何一個方向標籤，名單裡每個人各自有「每一通的時長」可以展開，列出每通的時間、方向與秒數（只列最近 30 通）。未接沒有秒數；接通但抓不到秒數的會寫明，不會顯示成 0 秒。",
             "「設定 → 功能許願」會用瀏覽器開一張 Google 表單，想要什麼功能寫在那裡，送出就直接進到開發者的清單。",
             "「設定 → 看大家的願望」打開公開的許願板，上面是大家送出的願望。⚠️ 送出之後就會直接出現在上面，所以不要把任何人的真實姓名或聯絡方式寫進願望裡。",
@@ -13990,7 +14001,7 @@ val USER_GUIDE_EN = listOf(
             "After the prompt the download happens in the background, the app keeps working, and you are only asked about restarting once it is ready. ⚠️  That asks the Play Store app on your phone — RelateStats is not going online, it has no internet permission. Only copies installed from the Play Store see this prompt.",
             "Nor does every update pop up a summary; only the larger ones do. What changed in each version is always in Settings → About → Version & updates.",
             "About → Buy me a coffee opens a sponsorship page; the coffee supports the author. This app is free and has no paid features — it works exactly the same whether you buy one or not.",
-            "Settings → Share with a friend uses the system share sheet. During closed testing it shares a sign-up form (the store page is not live, so a store link would only show a missing page); once published it shares the Play Store link.",
+            "Settings → Share with a friend uses the system share sheet to send a short introduction and the Play Store link. To share your own result, tap Make a shareable image under By tag on Overview: it shows only the percentage for each relationship, never a name, and you see it before it is shared.",
             "Calls on the Overview page shows the total number and total duration. Tap See who or any direction label, and each person in the list has a Length of each call section you can expand, listing the time, direction and seconds of every call (the last 30 only). Missed calls have no duration; connected calls with no duration say so rather than showing 0s.",
             "Settings → Request a feature opens a Google Form in your browser; whatever you send goes straight onto the developer's list.",
             "Settings → See everyone's wishes opens the public wish board. ⚠️  What you send appears there immediately, so never put anyone's real name or contact details in a wish.",
@@ -14100,7 +14111,8 @@ val USER_FAQ = listOf(
         "長按那個聯絡人 →「改成群組聊天室」即可，之後這個名稱的所有紀錄都算群組；判斷錯成群組的也能用同一處改回個人。",
     "想截圖分享，但不想露出朋友的名字？" to
         "到「設定 → 偏好」打開「截圖模式」，所有聯絡人名字會換成假名字，數字與圖表不變。" +
-        "只改畫面、不改資料；開啟期間暫停編輯聯絡人，重開 App 會自動關閉。",
+        "只改畫面、不改資料；開啟期間暫停編輯聯絡人，重開 App 會自動關閉。" +
+        "只想分享比例的話，用概況「標籤分佈」裡的「做成分享圖」更快，圖上本來就沒有名字。",
     "想回報問題或給建議？" to
         "到「設定 → 意見回饋」，選類型、寫幾句話，App 會把手機型號、Android 版本與 App 版本一起帶進郵件草稿，" +
         "用你自己的郵件 App 寄給開發者。不會附上你的聊天紀錄或任何統計資料。",
@@ -14177,7 +14189,8 @@ val USER_FAQ_EN = listOf(
         "which can still miss. Long-press that contact → Change to group chat, and every record under that name counts as a group from then on. The same place changes it back.",
     "I want to share a screenshot without showing my friends' names." to
         "Turn on Screenshot mode under Settings → Preferences. Every contact name is replaced with a fake one; the numbers and charts stay real. " +
-        "It only changes the display, never the data; editing contacts is paused while it is on, and restarting the app turns it off.",
+        "It only changes the display, never the data; editing contacts is paused while it is on, and restarting the app turns it off. " +
+        "If you only want to share percentages, Make a shareable image under By tag on Overview is quicker: it never has names on it.",
     "How do I report a problem or suggest something?" to
         "Settings → Feedback & wishes → Report a problem. Pick a type, write a few lines, and the app adds your phone model, Android version and app version " +
         "to a draft in your own mail app. Your chats and statistics are never attached.",
@@ -15836,6 +15849,9 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.18" to listOf(
+        "概況的「標籤分佈」可以做成分享圖：家人、朋友、工作各佔多少，圖上沒有任何人的名字。"
+    ),
     "1.1.17" to listOf(
         "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
         "從來沒開過無障礙服務的話，不會再收到「無障礙服務被關掉了」的通知。"
@@ -16016,6 +16032,9 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.18" to listOf(
+        "By tag on Overview can now be turned into a shareable image: how much comes from family, friends and work, with no names on it."
+    ),
     "1.1.17" to listOf(
         "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",
         "If you never turned on the accessibility service, you no longer get a notification saying it was turned off."
