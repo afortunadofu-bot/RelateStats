@@ -4,8 +4,8 @@ import os
 import shutil
 from PIL import Image, ImageDraw
 
-SRC = r'C:\Users\user\Downloads\play商店\relatestat\匿名版本'
-DST = r'C:\Users\user\Downloads\play商店\relatestat\匿名版本_去編號'
+SRC = r'C:\Users\user\Downloads\skill\play商店\relatestat\匿名版本'
+DST = r'C:\Users\user\Downloads\skill\play商店\relatestat\匿名版本_去編號'
 os.makedirs(DST, exist_ok=True)
 
 NAV_TOP = 1975  # 底部導覽列上緣之上

@@ -3,8 +3,8 @@
 import os
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-SRC = r'C:\Users\user\Downloads\play商店\relatestat\匿名版本_去編號'
-OUT = r'C:\Users\user\Downloads\play商店\relatestat\上架素材'
+SRC = r'C:\Users\user\Downloads\skill\play商店\relatestat\匿名版本_去編號'
+OUT = r'C:\Users\user\Downloads\skill\play商店\relatestat\上架素材'
 D_RAW = os.path.join(OUT, '00_裁切後截圖')
 D_STORE = os.path.join(OUT, '01_商店截圖_1080x1920')
 D_FEAT = os.path.join(OUT, '02_主題圖片_1024x500')
@@ -111,12 +111,13 @@ def logo(size, full_bleed=False):
 # ── 2. 商店截圖 1080×1920 ──
 STORE = [
     (OVERVIEW, '一週總覽', ['看見你把時間', '花在誰身上'], '訊息、停留時間、最常聊的人，一眼看完'),
+    # 隱私放第二張：要讀通知的 App，看的人第一個擔心的就是資料會不會外流
+    (SETTINGS, '隱私', ['資料只存在', '你的手機'], 'App 沒有網路權限，開權限前先說清楚'),
     (RECAP, '每日報告', ['每晚一則', '今天跟昨天比'], '聊了誰、聊多少、幾點最熱絡'),
     (LEADER, '排行', ['誰是你', '最常聊的人'], '依訊息或停留時間排名，還能按標籤篩選'),
     (OVERVIEW_TAGS, '關係分布', ['伴侶、家人、朋友', '各佔多少'], '幫聯絡人貼上標籤，看見時間的去向'),
     (CONTACTS, '聯絡人', ['同一個人', '不同 App 合成一個'], '合併帳號、自訂暱稱、標籤人數一目了然'),
     (INSIGHT, '趨勢分析', ['這週比上週', '多聊了嗎'], '逐日趨勢、與上期比較、每日平均'),
-    (SETTINGS, '隱私', ['資料只存在', '你的手機'], 'App 沒有網路權限，開權限前先說清楚'),
 ]
 f_eye, f_head, f_sub = font(34, 'Bold'), font(84, 'Black'), font(40, 'Medium')
 for i, (key, eye, head, sub) in enumerate(STORE, 1):

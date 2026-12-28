@@ -2172,6 +2172,34 @@ object DataRepository {
      */
     val permDeclines = MutableStateFlow<Map<String, Int>>(emptyMap())
 
+    /**
+     * 無障礙服務曾經連線過。
+     * ⚠️ 用來分辨「被系統關掉」與「從來沒開過」：前者要警示，後者只是還沒決定，
+     *    不可以說「被關掉了」，也不要每晚發通知。
+     */
+    val accessEverOn = MutableStateFlow(false)
+
+    fun markAccessEverOn() {
+        if (accessEverOn.value) return
+        accessEverOn.value = true
+        prefs?.edit()?.putBoolean("access_ever_on", true)?.apply()
+    }
+
+    /**
+     * 服務實際開起來了，之前按過的「先不用」就不算數。
+     * ⚠️ 不清掉的話，日後被系統關掉時只會剩一行小字，使用者不會發現停留時間沒在記。
+     */
+    fun clearPermissionDeclined(kind: String) {
+        if ((permDeclines.value[kind] ?: 0) == 0) return
+        permDeclines.value = permDeclines.value + (kind to 0)
+        prefs?.edit()?.remove("perm_decline_$kind")?.apply()
+    }
+
+    /** 「先不用」：直接記成兩次拒絕，提醒立刻收成一行小字，不必按第二次。 */
+    fun snoozePermissions(kinds: List<String>) {
+        kinds.forEach { k -> while ((permDeclines.value[k] ?: 0) < 2) notePermissionDeclined(k) }
+    }
+
     fun notePermissionDeclined(kind: String) {
         val n = (permDeclines.value[kind] ?: 0) + 1
         permDeclines.update { it + (kind to n) }
@@ -2181,6 +2209,8 @@ object DataRepository {
     private fun loadPermDeclines() {
         val p = prefs ?: return
         permDeclines.value = listOf("notif", "access", "usage").associateWith { p.getInt("perm_decline_$it", 0) }
+        // 這個旗標是 1.1.17 才有的；舊版使用者看有沒有停留時間的紀錄就知道開過沒有
+        if (p.getBoolean("access_ever_on", false) || _interactions.value.any { !it.isCall && it.durationSeconds > 0 }) markAccessEverOn()
     }
 
     // ── 群組判定 ──────────────────────────────────────────
@@ -3718,6 +3748,8 @@ object DailyRecap {
             }
             return
         }
+        // 從來沒開過的人不是「被關掉」，不發
+        if (!DataRepository.accessEverOn.value) return
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannels(ctx)
         val open = PendingIntent.getActivity(
@@ -4279,6 +4311,8 @@ class ChatTrackerService : AccessibilityService() {
         super.onServiceConnected()
         DataRepository.init(applicationContext)
         DataRepository.beat()
+        DataRepository.markAccessEverOn()
+        DataRepository.clearPermissionDeclined("access")
         DataRepository.logDetect("無障礙服務已連線")
         // 關螢幕／解鎖時強制結算，避免整夜掛在聊天室
         val filter = IntentFilter().apply {
@@ -6828,7 +6862,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     )
     val descs = listOf(
         L.t("RelateStats 把 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話的互動整理成圖表：跟誰聊最多、在哪個聊天室停留最久、什麼時段在聊。", "RelateStats turns your LINE, Messenger, Instagram, WhatsApp, Telegram, Threads and phone activity into charts: who you talk to most, which chats you stay in longest, and when you chat."),
-        L.t("需要「通知存取」與「無障礙服務」才能開始記錄，另外可以選擇開啟「使用紀錄存取」。開啟前都會先說明讀取哪些資料、怎麼開。App 沒有網路權限，資料無法離開這支手機，開發者也看不到。", "Recording needs Notification access and the Accessibility service. Usage access is optional. Before you turn each one on, the app explains what it reads and how to do it. The app has no internet permission, so it can't send your data anywhere, and the developer can't see it."),
+        L.t("開啟「通知存取」就會開始記錄。「無障礙服務」和「使用紀錄存取」可以之後再決定。開啟前都會先說明讀取哪些資料、怎麼開。App 沒有網路權限，資料無法離開這支手機，開發者也看不到。", "Turn on Notification access and recording starts. You can decide on the Accessibility service and Usage access later. Before you turn each one on, the app explains what it reads and how to do it. The app has no internet permission, so it can't send your data anywhere, and the developer can't see it."),
         L.t("【概況】今天與本週聊了多少、什麼時段在聊\n【排行】跟誰互動最多，可依標籤與平台篩選\n【分析】新出現的人、跟上期的變化、每日報告\n【聯絡人】合併跨平台帳號、設定標籤與暱稱\n【設定】備份還原、配色、深淺模式、權限", "Overview: how much you chatted today and this week, and when\nRanking: who you interact with most, filtered by tag or app\nInsights: new people, changes since last period, the daily report\nContacts: merge accounts across apps, set tags and nicknames\nSettings: backup and restore, colours, light or dark, permissions")
     )
     val icons = listOf(Icons.Rounded.Face, Icons.Rounded.Lock, Icons.AutoMirrored.Rounded.List)
@@ -7531,7 +7565,11 @@ fun ConfirmDialog(
 }
 
 /**
- * 服務關閉警示。
+ * 服務關閉警示，兼第一次使用的開權限引導。
+ *
+ * ⚠️ 一次只問一項。一口氣列三項權限、三顆按鈕，第一次打開的人多半直接離開。
+ *    順序：通知存取（只開這項就有訊息數與排行）→ 有紀錄之後才問無障礙 → 最後才是使用紀錄。
+ * ⚠️ 「本來有開、後來被關掉」要走下面的警示卡，不要跟「還沒開過」混在一起。
  * ⚠️ 每次重新安裝 App，Android 都會自動停用無障礙服務與通知存取權限，
  * 這是系統行為不是 bug。沒有明顯提示的話，使用者會誤以為是統計壞掉。
  */
@@ -7563,6 +7601,17 @@ fun ServiceAlertBanner() {
         if (!usageOn) add(listOf("usage", L.t("使用紀錄存取", "Usage access"), L.t("看不到聊天 App 佔手機用量多少", "can't show chat apps' share of screen time"), L.t("開啟使用紀錄", "Usage")))
     }
     if (missing.isEmpty()) return
+    val records by DataRepository.interactions.collectAsState()
+    val accessEverOn by DataRepository.accessEverOn.collectAsState()
+    // 已經有紀錄卻沒有通知存取 ＝ 本來開著
+    val lost = missing.filter { (it[0] == "notif" && records.isNotEmpty()) || (it[0] == "access" && accessEverOn) }
+    // 還沒開過的，挑下一個該問的。通知存取沒開之前不問別的；開了但還沒有紀錄時先不打擾。
+    val next = when {
+        lost.isNotEmpty() -> null
+        !notifOn -> "notif"
+        records.isEmpty() -> return
+        else -> missing.map { it[0] }.firstOrNull { (declines[it] ?: 0) < 2 }
+    }
 
     var disclose by remember { mutableStateOf<String?>(null) }
     disclose?.let { k ->
@@ -7571,7 +7620,7 @@ fun ServiceAlertBanner() {
     }
 
     // ⚠️ 每一項都拒絕過兩次以上 → 使用者就是不想開，只留一行灰字，不要再用大卡片催
-    val quiet = missing.all { (declines[it[0]] ?: 0) >= 2 }
+    val quiet = if (lost.isNotEmpty()) lost.all { (declines[it[0]] ?: 0) >= 2 } else next == null || (declines[next] ?: 0) >= 2
     if (quiet) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -7584,6 +7633,14 @@ fun ServiceAlertBanner() {
             Text(L.t("開啟 ›", "Open ›"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = AppColors.ActiveBlue,
                 maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
         }
+        return
+    }
+
+    if (next != null) {
+        PermissionStepCard(next, onOpen = { disclose = next }, onLater = {
+            // 後面那項也一起收起來，不然按完「先不用」馬上又跳出另一張
+            DataRepository.snoozePermissions(missing.map { it[0] })
+        })
         return
     }
 
@@ -7600,7 +7657,7 @@ fun ServiceAlertBanner() {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(modifier = Modifier.height(5.dp))
-        missing.forEach {
+        lost.forEach {
             Text(L.t("「", "\"") + it[1] + L.t("」未開啟 → ", "\" is off → ") + it[2], fontSize = T.Label,
                 color = AppColors.WorkText.copy(alpha = 0.9f), lineHeight = 17.sp)
         }
@@ -7609,7 +7666,7 @@ fun ServiceAlertBanner() {
             fontSize = T.Micro, color = AppColors.WorkText.copy(alpha = 0.75f), lineHeight = 15.sp)
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            missing.forEach { m ->
+            lost.forEach { m ->
                 Button(
                     onClick = { disclose = m[0] },
                     modifier = Modifier.weight(1f),
@@ -7617,6 +7674,47 @@ fun ServiceAlertBanner() {
                     shape = RoundedCornerShape(9.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                 ) { Text(m[3], fontSize = T.Label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+    }
+}
+
+/**
+ * 還沒開過的權限，一次只問一項。這不是警示，用一般卡片的顏色。
+ * ⚠️ 按鈕只負責叫出說明視窗（PermissionDisclosureDialog），不要直接跳系統設定。
+ */
+@Composable
+private fun PermissionStepCard(kind: String, onOpen: () -> Unit, onLater: () -> Unit) {
+    val (title, body, action) = when (kind) {
+        "notif" -> Triple(
+            L.t("開啟「通知存取」就能開始", "Turn on Notification access to start"),
+            L.t("開了就會記錄訊息數、排行和聊天時段。其他權限可以之後再決定。\nApp 沒有網路權限，資料傳不出手機。", "This records message counts, your ranking and when you chat. You can decide on the other permissions later.\nThe app has no internet permission, so it can't send your data anywhere."),
+            L.t("開啟通知存取", "Turn on Notification access"))
+        "access" -> Triple(
+            L.t("想知道在哪個聊天室待最久嗎？", "Want to see which chats you spend the most time in?"),
+            L.t("需要另外開啟「無障礙服務」。不開也能繼續用。", "This needs the Accessibility service. The app keeps working without it."),
+            L.t("看看怎麼開", "See how"))
+        else -> Triple(
+            L.t("想知道聊天佔手機多少時間嗎？", "Want to see how much of your screen time is chatting?"),
+            L.t("需要另外開啟「使用紀錄存取」。不開也能繼續用。", "This needs Usage access. The app keeps working without it."),
+            L.t("看看怎麼開", "See how"))
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .background(AppColors.Surface, RoundedCornerShape(D.Radius))
+            .border(1.dp, AppColors.BorderLight, RoundedCornerShape(D.Radius))
+            .padding(D.CardPad)
+    ) {
+        Text(title, fontSize = T.Title, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, lineHeight = 21.sp)
+        Text(body, fontSize = T.Label, color = AppColors.TextSecondary, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(
+                onClick = onOpen, modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.ActiveBlue),
+                shape = RoundedCornerShape(10.dp)
+            ) { Text(action, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (kind != "notif") TextButton(onClick = onLater) {
+                Text(L.t("先不用", "Not now"), fontSize = T.Label, color = AppColors.TextSecondary, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -9316,7 +9414,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(L.t("這段期間沒有社交紀錄", "No social activity in this period"), fontSize = T.Title, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
                     Text(
-                        if (records.isEmpty()) L.t("保持背景執行即可開始記錄", "Leave it running in the background and recording starts") else L.t("換個區間看看，或確認權限是否開啟", "Try another range, or check the permissions are on"),
+                        if (records.isEmpty()) L.t("開始記錄後，收到的訊息會出現在這裡", "Once recording starts, new messages show up here") else L.t("換個區間看看，或確認權限是否開啟", "Try another range, or check the permissions are on"),
                         fontSize = T.Label, color = AppColors.TextSecondary,
                         textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
                     )
@@ -13685,6 +13783,7 @@ val USER_GUIDE = listOf(
             "三項權限都在系統設定裡，路徑各家機型不太一樣。點「設定 → 服務」裡任何一項，App 會先列出該按哪些按鈕，再帶你過去；跳過去的同時也會用提示訊息再講一次要找哪一個項目。",
             "無障礙服務最容易卡住：進到系統的無障礙頁（三星叫「協助工具」）之後，要先點「已安裝的應用程式」（有些機型叫「已下載的應用程式」或「已安裝的服務」）才看得到「RelateStats 停留時間監測」。",
             "通知存取與無障礙服務是 Android 的特殊權限，規定只能在系統設定裡親手打開，App 沒辦法用彈窗代替。App 能做的是把你送到正確那一頁並說明要按什麼。",
+            "只開「通知存取」就能開始用，訊息數、排行和聊天時段都會記錄。有了紀錄之後，首頁才會問你要不要再開另外兩項；按「先不用」，提醒就會收成一行小字。",
             "三項都不開 App 也能用，只是沒有新資料進來；已經記下來的統計、備份與還原都照常。"
         )
     ),
@@ -13821,6 +13920,7 @@ val USER_GUIDE_EN = listOf(
             "All three live in system settings, and the path differs by phone. Tap any of them under Settings → Services and the app first lists the exact buttons to press, then takes you there; a hint also repeats what to look for once you arrive.",
             "The accessibility service is the one people get stuck on: inside the system's accessibility page (Samsung calls it Accessibility), tap Installed apps (some phones say Downloaded apps or Installed services) before you can see RelateStats chat-time monitor.",
             "Notification access and the accessibility service are special Android permissions that can only be switched on by hand in system settings — no app is allowed to do it with a popup. All this app can do is send you to the right page and tell you what to tap.",
+            "Notification access alone is enough to start: message counts, the ranking and when you chat are all recorded. Once there are records, the home screen asks whether you want the other two. Tap Not now and the reminder shrinks to one line of small text.",
             "The app still works with none of them on; it just stops collecting new data. Existing statistics, backup and restore all carry on as normal."
         )
     ),
@@ -13958,6 +14058,9 @@ val USER_FAQ = listOf(
     "可以在 App 裡按一下就同意權限嗎？" to
         "不行。通知存取與無障礙服務是 Android 的特殊權限，規定只能在系統設定裡由你親手打開，" +
         "沒有任何方式可以讓 App 自己要到。App 能做的是把你送到正確的那一頁，並把要按的步驟列出來。",
+    "一定要三項權限都開嗎？" to
+        "不用。只開「通知存取」就有訊息數、排行和聊天時段。" +
+        "想看在哪個聊天室待多久，再開「無障礙服務」；想看聊天佔手機使用時間多少，再開「使用紀錄存取」。隨時可以到「設定 → 服務」開。",
     "停留時間都是 0，怎麼辦？" to
         "多半是無障礙服務被關掉了。Android 每次重新安裝 App 都會自動停用它，需要手動重開。" +
         "到「設定 → 服務」把「停留時間偵測」打開；服務被關掉時 App 也會發通知提醒。",
@@ -14031,6 +14134,9 @@ val USER_FAQ_EN = listOf(
     "Can I grant the permissions from inside the app?" to
         "No. Notification access and the accessibility service are special Android permissions that, by design, can only be switched on by you in system settings. " +
         "No app can request them for you. All this app can do is take you to the right page and list the steps.",
+    "Do I have to turn on all three permissions?" to
+        "No. Notification access alone gives you message counts, the ranking and when you chat. " +
+        "Add the Accessibility service to see how long you spend in each chat, and Usage access to see how much of your screen time is chatting. You can turn them on any time under Settings → Services.",
     "Time in chat is always 0. What now?" to
         "Usually the accessibility service has been switched off. Android disables it every time the app is reinstalled, and it has to be turned back on by hand. " +
         "Go to Settings → Services and turn on chat-time detection; the app also sends a notification when the service is switched off.",
@@ -15730,6 +15836,10 @@ const val UPDATE_STALE_DAYS = 30
  *    沒人會在手機上捲三十個版本。
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
+    "1.1.17" to listOf(
+        "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
+        "從來沒開過無障礙服務的話，不會再收到「無障礙服務被關掉了」的通知。"
+    ),
     "1.1.16" to listOf(
         "英文介面補上漏翻的地方：權限說明、第一次開啟的介紹、日期、聯絡人詳細資料與選單。中文介面的文字沒有變。",
         "切換語言之後，篩選與排序的按鈕會馬上跟著換，不用重開 App。"
@@ -15906,6 +16016,10 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  * ⚠️ 發新版時**兩份都要加**。只加中文的話，英文使用者的更新說明會缺一版。
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
+    "1.1.17" to listOf(
+        "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",
+        "If you never turned on the accessibility service, you no longer get a notification saying it was turned off."
+    ),
     "1.1.16" to listOf(
         "Filled in the English text that was still missing: permission explanations, the first-run introduction, dates, contact details and menus.",
         "After switching language, the filter and sort buttons change right away, with no need to restart the app."

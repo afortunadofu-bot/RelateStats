@@ -17,7 +17,7 @@
 import os
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-BASE = r'C:\Users\user\Downloads\play商店\relatestat\上架素材'
+BASE = r'C:\Users\user\Downloads\skill\play商店\relatestat\上架素材'
 SRC = os.path.join(BASE, '00_裁切後截圖')
 OUT = os.path.join(BASE, '05_封測招募_1080x1350')
 os.makedirs(OUT, exist_ok=True)

@@ -3,7 +3,7 @@
 ⚠️ **真正的品牌規範是三個專案共用的那一份**，不在這個 repo 裡：
 
 ```
-C:\Users\user\Downloads\play商店\品牌化\BRAND.md
+C:\Users\user\Downloads\skill\play商店\品牌化\BRAND.md
 ```
 
 （規範自己建議可以放到 `~/.claude/BRAND.md` 讓壽星日、Bandary、RelateStats 三個專案共用。
@@ -73,7 +73,7 @@ RelateStats 的莫蘭迪配色與深色模式不需要為品牌讓步。
 ⚠️ **一律用 App 內的「截圖模式」（設定 → 偏好 → 截圖模式）拍**，
 畫面上的名字會換成假名。**含真實聯絡人姓名的截圖絕對不可以用在任何對外素材上。**
 
-素材位置：`C:\Users\user\Downloads\play商店\relatestat\上架素材\`
+素材位置：`C:\Users\user\Downloads\skill\play商店\relatestat\上架素材\`
 
 | 資料夾 | 內容 |
 |--------|------|
