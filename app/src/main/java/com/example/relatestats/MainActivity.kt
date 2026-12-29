@@ -394,8 +394,15 @@ object AppColors {
      * 壓在 BrandPrimary / ActiveBlue 上的文字、圖示色。
      * ⚠️ 不要再寫死 Color.White：深色模式的底色會被提亮，白字就看不見了。
      */
-    val OnBrand: Color get() = readableOn(BrandPrimary)
-    val OnAccent: Color get() = readableOn(ActiveBlue)
+    val OnBrand: Color get() = if (dk) OnTint else readableOn(BrandPrimary)
+    val OnAccent: Color get() = if (dk) OnTint else readableOn(ActiveBlue)
+
+    /**
+     * 壓在 BrandPrimary / ActiveBlue / *Text 這些會跟著深色模式提亮的底色上。
+     * 深色模式的 onPrimary 也是它，所以一般的 Button 不必自己指定字色。
+     * ⚠️ 底色沒有提亮的（Chart.*、pal.*、標籤代表色）不要用，那些照舊用白字。
+     */
+    val OnTint: Color get() = if (dk) Color(0xFF111827) else Color.White
     /** ⚠️ 語意色：專門表示「上升／正向」。不要拿它來畫圖表。 */
     val Positive: Color get() = if (dk) Color(0xFF34D399) else Color(0xFF059669)
 
@@ -6358,16 +6365,16 @@ fun appColorScheme(): ColorScheme {
     // secondaryContainer 就是導覽列選中膠囊的底色
     return if (AppColors.darkState.value) {
         darkColorScheme(
-            primary = accent, onPrimary = Color.White,
+            primary = accent, onPrimary = AppColors.OnTint,
             primaryContainer = accent.copy(alpha = 0.22f), onPrimaryContainer = accent,
-            secondary = brand, onSecondary = Color.White,
+            secondary = brand, onSecondary = AppColors.OnTint,
             secondaryContainer = accent.copy(alpha = 0.22f), onSecondaryContainer = accent,
-            tertiary = accent, onTertiary = Color.White,
+            tertiary = accent, onTertiary = AppColors.OnTint,
             background = AppColors.Background, onBackground = AppColors.TextPrimary,
             surface = AppColors.Surface, onSurface = AppColors.TextPrimary,
             surfaceVariant = AppColors.SurfaceAlt, onSurfaceVariant = AppColors.TextSecondary,
             outline = AppColors.BorderStrong, outlineVariant = AppColors.BorderLight,
-            error = AppColors.WorkText, onError = Color.White
+            error = AppColors.WorkText, onError = AppColors.OnTint
         )
     } else {
         lightColorScheme(
@@ -6646,7 +6653,7 @@ fun RecapDialog(day: Long, onDayChange: (Long) -> Unit, onClose: () -> Unit) {
 
             Button(
                 onClick = onClose,
-                colors = ButtonDefaults.buttonColors(containerColor = pal.brand),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.brand, contentColor = Color.White),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp).heightIn(min = 46.dp)
             ) { Text(L.t("看${d}的完整報告  →", "See the full ${d} report  →"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
@@ -6719,13 +6726,13 @@ fun DemoDashboardScreen(onClose: () -> Unit) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = AppColors.BrandPrimary), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(L.t("你的社交人格解讀", "Your social type"), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(L.t("你的社交人格解讀", "Your social type"), color = AppColors.OnBrand.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("☕", fontSize = 28.sp, modifier = Modifier.padding(end=8.dp))
-                            Text(L.t("深度交流家", "Deep talker"), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                            Text(L.t("深度交流家", "Deep talker"), color = AppColors.OnBrand, fontSize = 22.sp, fontWeight = FontWeight.Black)
                         }
-                        Text(L.t("傾向與他人進行深度的文字或語音交流，而非敷衍回覆。\n(平均每則訊息停留時間極長)", "You tend towards long, real exchanges rather than quick replies.\n(Very high time spent per message)"), color = Color.White.copy(alpha=0.9f), fontSize = 13.sp, modifier = Modifier.padding(top=8.dp), lineHeight = 18.sp)
+                        Text(L.t("傾向與他人進行深度的文字或語音交流，而非敷衍回覆。\n(平均每則訊息停留時間極長)", "You tend towards long, real exchanges rather than quick replies.\n(Very high time spent per message)"), color = AppColors.OnBrand.copy(alpha=0.9f), fontSize = 13.sp, modifier = Modifier.padding(top=8.dp), lineHeight = 18.sp)
                     }
                 }
             }
@@ -7267,7 +7274,7 @@ fun TimeFilterSelector(
                             setShowCalendar(false)
                         }
                     }.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                    Text(label, color = if (isSelected) Color.White else AppColors.TextSecondary, fontSize = T.Body, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium)
+                    Text(label, color = if (isSelected) AppColors.OnBrand else AppColors.TextSecondary, fontSize = T.Body, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium)
                 }
             }
         }
@@ -7793,7 +7800,7 @@ fun BoxScope.ScrollTopButton(listState: LazyListState) {
             contentAlignment = Alignment.Center
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = L.t("回到頂端", "Back to top"), tint = Color.White, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = L.t("回到頂端", "Back to top"), tint = AppColors.OnBrand, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -8073,7 +8080,7 @@ fun NoticeCard(
 fun NoticeAction(label: String, tint: Color, filled: Boolean = false, onClick: () -> Unit) {
     Text(
         label, fontSize = T.Label, fontWeight = FontWeight.Bold,
-        color = if (filled) Color.White else tint, maxLines = 1, softWrap = false,
+        color = if (filled) AppColors.OnTint else tint, maxLines = 1, softWrap = false,
         modifier = Modifier.clip(RoundedCornerShape(8.dp))
             .background(if (filled) tint else Color.Transparent)
             .let { m -> if (filled) m else m.border(1.dp, AppColors.BorderLight, RoundedCornerShape(8.dp)) }
@@ -8136,7 +8143,7 @@ fun PersonaListDialog(current: SocialPersona, onDismiss: () -> Unit) {
                                     color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                                 if (on) {
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(L.t("你目前", "You are"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = Color.White,
+                                    Text(L.t("你目前", "You are"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = AppColors.OnAccent,
                                         maxLines = 1, softWrap = false,
                                         modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(AppColors.ActiveBlue)
                                             .padding(horizontal = 5.dp, vertical = 1.dp))
@@ -10787,7 +10794,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                     .border(1.dp, if (allOn) AppColors.BrandPrimary else AppColors.BorderLight, RoundedCornerShape(14.dp))
                     .clickable { viewModel.setCategoryFilter(null) }
                     .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                    Text(L.t("全部標籤", "All tags"), color = if (allOn) Color.White else AppColors.TextSecondary,
+                    Text(L.t("全部標籤", "All tags"), color = if (allOn) AppColors.OnBrand else AppColors.TextSecondary,
                         fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 availableCats.forEach { cat ->
@@ -10825,7 +10832,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(if (selectionMode) L.t("完成", "Done") else L.t("選取", "Select"), fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                        color = if (selectionMode) Color.White else AppColors.TextPrimary)
+                        color = if (selectionMode) AppColors.OnBrand else AppColors.TextPrimary)
                 }
 
                 Box(
@@ -10838,7 +10845,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                     Text(
                         if (activeFilterCount > 0) L.t("篩選 $activeFilterCount", "Filters $activeFilterCount") else L.t("篩選", "Filter"),
                         fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                        color = if (activeFilterCount > 0) Color.White else AppColors.TextPrimary
+                        color = if (activeFilterCount > 0) AppColors.OnAccent else AppColors.TextPrimary
                     )
                 }
             }
@@ -10859,7 +10866,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                                 .background(if (on) AppColors.BrandPrimary else AppColors.Background, RoundedCornerShape(14.dp))
                                 .clickable { viewModel.setGroupFilter(g) }
                                 .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                                Text(g.label, color = if (on) Color.White else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(g.label, color = if (on) AppColors.OnBrand else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -10873,7 +10880,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                             .background(if (allOn) AppColors.BrandPrimary else AppColors.Background, RoundedCornerShape(14.dp))
                             .clickable { viewModel.setAppFilter(null) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                            Text(L.t("全平台", "All apps"), color = if (allOn) Color.White else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(L.t("全平台", "All apps"), color = if (allOn) AppColors.OnBrand else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         availableApps.forEach { app ->
                             val on = appFilter == app
@@ -10896,7 +10903,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                             .background(if (allOn) AppColors.BrandPrimary else AppColors.Background, RoundedCornerShape(14.dp))
                             .clickable { viewModel.setCategoryFilter(null) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                            Text(L.t("全標籤", "All tags"), color = if (allOn) Color.White else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(L.t("全標籤", "All tags"), color = if (allOn) AppColors.OnBrand else AppColors.TextSecondary, fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         availableCats.forEach { cat ->
                             val on = catFilter?.id == cat.id
@@ -11533,7 +11540,7 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                             .background(if (allOn) AppColors.BrandPrimary else AppColors.Background, RoundedCornerShape(16.dp))
                             .clickable { viewModel.setContactsAppFilter(null) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                            Text(L.t("全平台", "All apps"), color = if (allOn) Color.White else AppColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(L.t("全平台", "All apps"), color = if (allOn) AppColors.OnBrand else AppColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         availableApps.forEach { app ->
                             val on = appFilter == app
@@ -11573,10 +11580,10 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(L.t("全部", "All"), fontSize = T.Label, fontWeight = FontWeight.Bold,
-                                color = if (allOn) Color.White else AppColors.TextSecondary, maxLines = 1, softWrap = false)
+                                color = if (allOn) AppColors.OnBrand else AppColors.TextSecondary, maxLines = 1, softWrap = false)
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("$allCount", fontSize = T.Micro, fontWeight = FontWeight.Bold,
-                                color = if (allOn) Color.White.copy(alpha = 0.85f) else AppColors.TextTertiary, maxLines = 1, softWrap = false)
+                                color = if (allOn) AppColors.OnBrand.copy(alpha = 0.85f) else AppColors.TextTertiary, maxLines = 1, softWrap = false)
                         }
                         availableCats.forEach { cat ->
                             val on = catFilter?.id == cat.id
@@ -11738,14 +11745,14 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                         ) {
                             Icon(
                                 Icons.Rounded.Check, contentDescription = null,
-                                tint = if (allOn) Color.White else AppColors.TextPrimary,
+                                tint = if (allOn) AppColors.OnAccent else AppColors.TextPrimary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 if (allOn) L.t("取消全選", "Deselect all") else L.t("全選 ${filteredContacts.size}", "Select all ${filteredContacts.size}"),
                                 fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                                color = if (allOn) Color.White else AppColors.TextPrimary
+                                color = if (allOn) AppColors.OnAccent else AppColors.TextPrimary
                             )
                         }
                         /**
@@ -12190,9 +12197,9 @@ fun ContactAccountsDialog(
                             .clickable { onCustomName() }.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = AppColors.OnBrand, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(L.t("自訂暱稱", "Custom name"), fontSize = T.Label, fontWeight = FontWeight.Bold, color = Color.White,
+                        Text(L.t("自訂暱稱", "Custom name"), fontSize = T.Label, fontWeight = FontWeight.Bold, color = AppColors.OnBrand,
                             maxLines = 1, softWrap = false)
                     }
                 }
@@ -12450,14 +12457,14 @@ fun MergeTargetDialog(source: String, candidates: List<String>, onPick: (List<St
                     ) {
                         Icon(
                             Icons.Rounded.Check, contentDescription = null,
-                            tint = if (allOn) Color.White else AppColors.TextPrimary,
+                            tint = if (allOn) AppColors.OnAccent else AppColors.TextPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             if (allOn) L.t("取消全選", "Deselect all") else L.t("全選 ${filtered.size}", "Select all ${filtered.size}"),
                             fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
-                            color = if (allOn) Color.White else AppColors.TextPrimary
+                            color = if (allOn) AppColors.OnAccent else AppColors.TextPrimary
                         )
                     }
                 }
@@ -14411,7 +14418,7 @@ fun TrashDialog(viewModel: RelateViewModel, onDismiss: () -> Unit) {
                         Text(undoLabel.ifBlank { L.t("回到最近一次刪除之前", "Back to before the last delete") }, fontSize = T.Micro,
                             color = AppColors.FamilyText.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(L.t("復原", "Undo"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = Color.White,
+                    Text(L.t("復原", "Undo"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = AppColors.OnTint,
                         maxLines = 1, softWrap = false,
                         modifier = Modifier.clip(RoundedCornerShape(6.dp))
                             .background(AppColors.FamilyText)
@@ -14981,7 +14988,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
                                 Text(label, fontSize = T.Label,
-                                    color = if (on) Color.White else AppColors.TextSecondary,
+                                    color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                     fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 1, softWrap = false)
                             }
@@ -15008,7 +15015,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
                                 Text(label, fontSize = T.Label, maxLines = 1, softWrap = false,
-                                    color = if (on) Color.White else AppColors.TextSecondary,
+                                    color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                     fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                             }
                         }
@@ -15134,7 +15141,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     .padding(horizontal = 12.dp, vertical = 7.dp)
                             ) {
                                 Text(label, fontSize = T.Label,
-                                    color = if (on) Color.White else AppColors.TextSecondary,
+                                    color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                     fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 1, softWrap = false)
                             }
@@ -15209,7 +15216,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                 Text(L.t("單筆停留超過 30 分鐘上限", "a single stay over the 30-minute cap"), fontSize = T.Micro,
                                     color = AppColors.WorkText.copy(alpha = 0.8f), lineHeight = 14.sp)
                             }
-                            Text(L.t("清理", "Clean up"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = Color.White,
+                            Text(L.t("清理", "Clean up"), fontSize = T.Micro, fontWeight = FontWeight.Bold, color = AppColors.OnTint,
                                 maxLines = 1, softWrap = false,
                                 modifier = Modifier.clip(RoundedCornerShape(6.dp))
                                     .background(AppColors.WorkText)
@@ -15584,7 +15591,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(label, fontSize = T.Label, maxLines = 1, softWrap = false,
-                                        color = if (on) Color.White else AppColors.TextSecondary,
+                                        color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                         fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                                 }
                             }
@@ -15863,7 +15870,8 @@ const val UPDATE_STALE_DAYS = 30
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去，可以選 16:9 或 4:3。"
+        "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去，可以選 16:9 或 4:3。",
+        "深色模式下，按鈕上的字看得更清楚了。"
     ),
     "1.1.17" to listOf(
         "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
@@ -16046,7 +16054,8 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture you can share in 16:9 or 4:3."
+        "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture you can share in 16:9 or 4:3.",
+        "Button text is easier to read in dark mode."
     ),
     "1.1.17" to listOf(
         "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",
@@ -16717,7 +16726,7 @@ fun FeedbackDialog(onDismiss: () -> Unit) {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(k, fontSize = T.Micro, maxLines = 1, softWrap = false,
-                                color = if (on) Color.White else AppColors.TextSecondary,
+                                color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                         }
                     }
