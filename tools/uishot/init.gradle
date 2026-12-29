@@ -1,0 +1,19 @@
+// 沒有模擬器時，用 Robolectric 把真正的畫面畫成 PNG（假名字）。只在帶 -I 時生效，不影響正式打包。
+//   ./gradlew.bat -I tools/uishot/init.gradle testDebugUnitTest --tests "*UiShot*" --console=plain
+// 圖在 app/build/uishot/。改截圖內容就改 src/UiShot.kt。
+allprojects { p ->
+  p.plugins.withId('com.android.application') {
+    def here = new File(p.rootDir, 'tools/uishot')
+    def out = new File(p.projectDir, 'build/uishot')
+    p.android.testOptions.unitTests.includeAndroidResources = true
+    p.android.sourceSets.getByName('test').kotlin.srcDir(new File(here, 'src').path)
+    p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.16.1')
+    p.tasks.withType(Test).configureEach {
+      maxHeapSize = '1800m'
+      doFirst { out.mkdirs() }
+      systemProperty 'uishot', out.path
+      systemProperty 'fake', new File(here, 'fake_backup.txt').path
+      systemProperty 'robolectric.graphicsMode', 'NATIVE'
+    }
+  }
+}
