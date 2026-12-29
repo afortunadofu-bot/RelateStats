@@ -12,47 +12,116 @@
 ### 應用程式名稱（≤ 30 字元）
 
 ```
-RelateStats：社交時間統計
+RelateStats：聊天統計與分析
 ```
 
 ### 簡短說明（≤ 80 字元）
 
 ```
-看見你把時間花在誰身上。訊息、停留、聊天時段一目了然，資料只存在手機。
+上次跟爸媽聊天是幾天前？看見你跟誰聊最多、幾點在聊。App 沒有網路權限，資料只存在手機。
 ```
 
 ### 完整說明（≤ 4000 字元）
 
 ```
-你每天把時間和注意力花在誰身上？RelateStats 幫你把通訊 App 裡的互動變成清楚的圖表。
+上次跟爸媽聊天，是幾天前？
+這週的訊息，工作佔了多少？
+
+RelateStats 會記下你跟誰聊天、聊了多少、幾點在聊，整理成一看就懂的圖表。不用匯出聊天紀錄，裝好之後開啟「通知存取」，就會開始記錄。
 
 【你可以看到】
-・排行：跟誰聊最多、在哪個聊天室停留最久
-・今日互動報告：每晚一則通知，看今天聊了誰、跟昨天比起來如何
-・幾點在聊：一週七天、24 小時的聊天熱度
-・跟誰聊：伴侶、家人、朋友、工作，各種關係佔多少
+・最常聊的人：依訊息數或停留時間排名
+・上次互動：每位聯絡人最近一次互動是哪一天、離現在幾天
+・關係比例：伴侶、家人、朋友、工作各佔多少
+・每日報告：每晚一則通知，看今天聊了誰、比昨天多還是少
+・聊天時段：一週七天、24 小時，什麼時候最熱絡
 ・常用詞：最常出現的詞，以及是誰傳的
 ・社交人格：依你的互動習慣給出的類型
+
+【資料只留在你的手機】
+・App 沒有網路權限，沒辦法把資料傳給別人，開發者也看不到。在 Google Play 的「權限」就能自己查
+・訊息文字只拆成詞統計次數，不保存原文
+・開啟任何權限前，都會先說明讀取哪些資料
+・想備份的話，可以存到你自己的 Google 雲端硬碟，定期自動備份（週期可調）
+
+【先開一項就能用】
+・通知存取：計算訊息數、聊天時段與常用詞。開了這項就能開始
+・無障礙服務（可以之後再決定）：辨識你正在看哪個聊天室，計算停留時間（本 App 不是身障輔助工具）
+・使用紀錄存取（可以之後再決定）：計算通訊 App 佔手機使用時間的比例
 
 【整理聯絡人】
 ・同一個人在不同 App 的帳號可以合併，並自訂暱稱
 ・用標籤分類，每個標籤各有幾位一目了然
 ・讚、追蹤、推播這類非真人通知自動歸類，不列入統計
 
-【隱私是第一優先】
-・App 沒有網路權限，資料無法傳出手機，開發者也看不到
-・訊息文字只拆成詞統計次數，不保存原文
-・開啟任何權限前都會先說明讀取哪些資料
-・可選擇綁定自己的 Google 雲端硬碟，定期自動備份（週期可調）
-
-【需要的權限】
-・通知存取：計算訊息數、聊天時段與常用詞
-・無障礙服務：辨識你正在看哪個聊天室，計算停留時間（本 App 不是身障輔助工具）
-・使用紀錄存取：計算通訊 App 佔手機使用時間的比例
+【使用前先知道】
+・只計算開始記錄之後的訊息，以前的不會補
+・免費，沒有廣告
 
 支援常見通訊 App，包括 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads。
 RelateStats 與上述 App 的開發公司無任何關聯。
 ```
+
+### 英文商店頁（en-US）
+
+名稱：
+
+```
+RelateStats: Chat Time Stats
+```
+
+簡短說明：
+
+```
+See who you talk to most and when. No internet permission: data stays on phone.
+```
+
+完整說明：
+
+```
+When did you last talk to your parents? How many of this week's messages came from work?
+
+RelateStats keeps track of who you talk to, how much and when, and turns it into clear charts. There are no chat logs to export: install it, turn on Notification access, and it starts recording.
+
+WHAT YOU CAN SEE
+• Ranking: who you talk to most, by messages or time spent
+• Last contact: the day you last interacted with each person, and how many days ago that was
+• Daily report: one notification each evening with who you talked to and how today compares with yesterday
+• When you chat: a heatmap of 7 days by 24 hours
+• Relationships: how much goes to your partner, family, friends and work
+• Common words: the words that come up most, and who sent them
+• Social type: a type based on how you interact
+
+PRIVACY FIRST
+• The app has no internet permission, so it can't send your data anywhere and the developer can't see it
+• Message text is only split into words to count them. The original messages are not saved
+• Before you turn on any permission, the app explains what it reads
+• You can choose to back up automatically to your own Google Drive, on a schedule you set
+
+START WITH ONE PERMISSION
+• Notification access: counts messages, chat times and common words. This is all you need to begin
+• Accessibility service (decide later): recognises which chat you have open, to measure time spent (this app is not an accessibility tool)
+• Usage access (decide later): works out what share of your phone time goes to messaging apps
+
+KEEP CONTACTS TIDY
+• Merge the same person's accounts across different apps and give them a nickname
+• Sort people with tags and see how many are in each
+• Likes, follows and other notifications that aren't from real people are sorted out and left out of the stats
+
+GOOD TO KNOW
+• Only messages from after you start recording are counted. Earlier ones are not added
+• Free, with no ads
+
+Works with common messaging apps, including LINE, Messenger, Instagram, WhatsApp, Telegram and Threads.
+RelateStats is not affiliated with the companies behind these apps.
+```
+
+英文頁沒有英文截圖，會沿用中文的圖。
+
+### 開放國家／地區
+
+台灣、香港、日本、英國；2026-12-28 送審加開新加坡、馬來西亞、澳門、美國、加拿大、澳洲、紐西蘭。
+**愛爾蘭沒有開**：它是歐盟國家，只開其中一國會碰到歐盟的地緣阻隔法規，要開就整個歐盟一起評估。
 
 ### 分類與聯絡資訊
 
