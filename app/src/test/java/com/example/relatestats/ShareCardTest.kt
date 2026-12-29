@@ -19,15 +19,26 @@ class ShareCardTest {
 
     @Test fun bubblesFitAndNeverOverlap() {
         listOf(listOf(100), listOf(99, 1), listOf(43, 36, 15, 4, 2), listOf(50, 50), listOf(17, 17, 17, 17, 16, 16), listOf(95, 1, 1, 1, 1, 1)).forEach { v ->
-            val b = packBubbles(v, 920f, 430f, 58f, 210f, 12f)
-            assertEquals(v.size, b.size)
-            b.forEach {
-                assertTrue("$v $it", it.r >= 57f && it.r <= 211f)
-                assertTrue("$v $it", it.x - it.r >= -1f && it.x + it.r <= 921f && it.y - it.r >= -1f && it.y + it.r <= 431f)
+            ShareFormat.entries.forEach { f ->
+                val box = f.bubbles
+                val b = packBubbles(v, box.w, box.h, BUBBLE_MIN_R, bubbleMaxR(box), 12f)
+                assertEquals(v.size, b.size)
+                b.forEach {
+                    assertTrue("$f $v $it", it.r >= BUBBLE_MIN_R - 1f && it.r <= bubbleMaxR(box) + 1f)
+                    assertTrue("$f $v $it", it.x - it.r >= -1f && it.x + it.r <= box.w + 1f && it.y - it.r >= -1f && it.y + it.r <= box.h + 1f)
+                }
+                for (i in b.indices) for (j in 0 until i) {
+                    assertTrue("$f $v 重疊", kotlin.math.hypot(b[i].x - b[j].x, b[i].y - b[j].y) >= b[i].r + b[j].r)
+                }
             }
-            for (i in b.indices) for (j in 0 until i) {
-                assertTrue("$v 重疊", kotlin.math.hypot(b[i].x - b[j].x, b[i].y - b[j].y) >= b[i].r + b[j].r)
-            }
+        }
+    }
+
+    @Test fun formatsMatchTheirRatio() {
+        ShareFormat.entries.forEach { f ->
+            val (a, b) = f.ratio.split(":").map { it.toInt() }
+            assertEquals(f.name, if (f.landscape) f.w * b else f.h * b, if (f.landscape) f.h * a else f.w * a)
+            assertEquals(f, ShareFormat.of(f.ratio, f.landscape))
         }
     }
 
