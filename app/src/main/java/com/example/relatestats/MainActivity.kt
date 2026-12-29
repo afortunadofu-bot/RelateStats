@@ -1466,6 +1466,10 @@ object DataRepository {
         prefs?.edit()?.putString("theme_mode", mode)?.apply()
     }
 
+    /** 分享圖上一次選的模板、比例與內容，格式見 ShareCard.kt 的 ShareChoice */
+    fun shareChoice(): String = prefs?.getString("share_choice", null).orEmpty()
+    fun setShareChoice(v: String) { prefs?.edit()?.putString("share_choice", v)?.apply() }
+
     val recapEnabled = MutableStateFlow(true)
     /**
      * 每晚回顧的時間。
@@ -13886,7 +13890,7 @@ val USER_GUIDE = listOf(
             "跳出提示後是背景下載，下載期間 App 照常可以用，載完才問你要不要重啟安裝。⚠️ 這是問手機上的 Play 商店 App，不是 RelateStats 自己連網 —— 它沒有網路權限。只有從 Play 商店安裝的版本才會有這個提示。",
             "更新完也不會每次都跳說明，只有改動比較大的版本才會。每一版改了什麼都在「設定 → 關於 → 更新紀錄」。",
             "「關於 → 請我喝杯咖啡」會開贊助頁，那杯咖啡是贊助作者。這個 App 不收費，也沒有任何付費功能，請不請都一樣好用。",
-            "「設定 → 分享給朋友」會用系統分享把介紹文字和 Play 商店連結傳出去。想分享自己的結果，按概況的「做成分享圖」，會把各種關係的比例、幾點在聊、最常用的 App 這些重點放進一張圖，可以選 16:9 或 4:3、直式或橫式，分享前先給你看。聯絡人都還沒分類時不會出現；不想看到這張卡片，可以從「☰ 排序」藏起來。",
+            "「設定 → 分享給朋友」會用系統分享把介紹文字和 Play 商店連結傳出去。想分享自己的結果，按概況的「做成分享圖」，會把各種關係的比例、幾點在聊、最常用的 App 這些重點放進一張圖。有泡泡、色塊、時鐘、收據四種模板，可以選 16:9 或 4:3、直式或橫式，也可以自己勾要放哪些內容。聯絡人都還沒分類時不會出現；不想看到這張卡片，可以從「☰ 排序」藏起來。",
             "概況頁的「通話統計」會顯示總通數與總時長。點「點看是誰」或任何一個方向標籤，名單裡每個人各自有「每一通的時長」可以展開，列出每通的時間、方向與秒數（只列最近 30 通）。未接沒有秒數；接通但抓不到秒數的會寫明，不會顯示成 0 秒。",
             "「設定 → 功能許願」會用瀏覽器開一張 Google 表單，想要什麼功能寫在那裡，送出就直接進到開發者的清單。",
             "「設定 → 看大家的願望」打開公開的許願板，上面是大家送出的願望。⚠️ 送出之後就會直接出現在上面，所以不要把任何人的真實姓名或聯絡方式寫進願望裡。",
@@ -14021,7 +14025,7 @@ val USER_GUIDE_EN = listOf(
             "After the prompt the download happens in the background, the app keeps working, and you are only asked about restarting once it is ready. ⚠️  That asks the Play Store app on your phone — RelateStats is not going online, it has no internet permission. Only copies installed from the Play Store see this prompt.",
             "Nor does every update pop up a summary; only the larger ones do. What changed in each version is always in Settings → About → Version & updates.",
             "About → Buy me a coffee opens a sponsorship page; the coffee supports the author. This app is free and has no paid features — it works exactly the same whether you buy one or not.",
-            "Settings → Share with a friend uses the system share sheet to send a short introduction and the Play Store link. To share your own result, tap Make a share image on Overview: it puts the share of each relationship, the hours you chat, your top app and other highlights into one picture. Choose 16:9 or 4:3, portrait or landscape, and you see it before it is shared. It appears once some contacts are tagged, and you can hide the card from the same list you use to reorder sections.",
+            "Settings → Share with a friend uses the system share sheet to send a short introduction and the Play Store link. To share your own result, tap Make a share image on Overview: it puts the share of each relationship, the hours you chat, your top app and other highlights into one picture. There are four templates (Bubbles, Blocks, Clock and Receipt), in 16:9 or 4:3, portrait or landscape, and you choose what goes on it. It appears once some contacts are tagged, and you can hide the card from the same list you use to reorder sections.",
             "Calls on the Overview page shows the total number and total duration. Tap See who or any direction label, and each person in the list has a Length of each call section you can expand, listing the time, direction and seconds of every call (the last 30 only). Missed calls have no duration; connected calls with no duration say so rather than showing 0s.",
             "Settings → Request a feature opens a Google Form in your browser; whatever you send goes straight onto the developer's list.",
             "Settings → See everyone's wishes opens the public wish board. ⚠️  What you send appears there immediately, so never put anyone's real name or contact details in a wish.",
@@ -15870,7 +15874,7 @@ const val UPDATE_STALE_DAYS = 30
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去，可以選 16:9 或 4:3。",
+        "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去。有四種模板，比例和內容都可以自己選。",
         "深色模式下，按鈕上的字看得更清楚了。"
     ),
     "1.1.17" to listOf(
@@ -16054,7 +16058,7 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture you can share in 16:9 or 4:3.",
+        "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture. Pick from four templates and choose the size and what to include.",
         "Button text is easier to read in dark mode."
     ),
     "1.1.17" to listOf(

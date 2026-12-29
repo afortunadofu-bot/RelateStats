@@ -61,6 +61,7 @@ class UiShot {
         spin(6000)
         println("TEXTS " + texts(root).map { it.second }.filter { it != "/" }.take(80))
         save(shot(root), "1_overview_light")
+        vm.addNewCategory("高中同學", "明哲"); spin(3000)
         click(root, "做成分享圖"); spin(3000)
         fun dlg() = ShadowDialog.getLatestDialog()?.window?.decorView
         fun dialogShot(n: String) {
@@ -69,18 +70,45 @@ class UiShot {
             val b = shot(d); println("DLG ${b.width}x${b.height} texts " + texts(d).map { it.second }.filter { it != "/" })
             c.drawBitmap(b, (base.width - b.width) / 2f, (base.height - b.height) / 2f, null); save(base, n)
         }
-        dialogShot("2_dialog_tall_16_9")
-        dlg()?.let { click(it, "4:3") }; spin(2000); dialogShot("3_dialog_tall_4_3")
-        dlg()?.let { click(it, "橫式") }; spin(2000); dialogShot("4_dialog_wide_4_3")
-        dlg()?.let { click(it, "16:9") }; spin(2000); dialogShot("5_dialog_wide_16_9")
+        fun tap(vararg names: String) = names.forEach { n -> dlg()?.let { click(it, n) }; spin(500) }
+        spin(1500); dialogShot("2_dialog_bubbles")
+        tap("色塊", "4:3"); spin(1500); dialogShot("3_dialog_blocks")
+        tap("時鐘", "16:9", "橫式"); spin(1500); dialogShot("4_dialog_clock")
+        tap("收據", "直式", "自訂標籤", "互動對象", "最忙的一天", "停留時間"); spin(1500); dialogShot("5_dialog_receipt")
+        println("SHOT saved=" + DataRepository.shareChoice())
+        tap("泡泡", "自訂標籤", "互動對象", "最忙的一天", "停留時間"); spin(1000)
         dlg()?.let { click(it, "取消") }; spin(800)
-        val data = buildShareCardData(vm.cachedOverview, DateFilter(FilterType.WEEK, ts), Calendar.MONDAY)!!
-        ShareFormat.entries.forEach { save(renderShareCard(data, it), "img_${it.name}") }
         DataRepository.setThemeMode("dark"); spin(2500); save(shot(root), "6_overview_dark")
         click(root, "做成分享圖"); spin(2500); dialogShot("9_dialog_dark"); dlg()?.let { click(it, "取消") }; spin(800)
         listOf("排行", "分析", "聯絡人", "設定").forEachIndexed { i, n -> click(root, n); spin(3000); save(shot(root), "dark_tab$i") }
         click(root, "概況"); spin(1500)
         DataRepository.setThemeMode("light"); vm.setLanguage("en"); spin(3000); save(shot(root), "7_overview_en")
         click(root, "Make a share image"); spin(2500); dialogShot("8_dialog_en")
+    }
+
+    /** 只畫成品圖，不開 App，改版面時用這個比較快 */
+    @Test fun templates() {
+        fun sample(custom: Boolean): ShareCardData {
+            val rows = if (custom) listOf(ShareRow("高中同學", 38, 0, true), ShareRow("朋友", 27, 0), ShareRow("家人", 18, 0), ShareRow("工作", 9, 0), ShareRow("登山社的學長姊們", 5, 0, true), ShareRow("未分類", 3, 0))
+                else listOf(ShareRow(L.t("朋友", "Friend"), 49, 0), ShareRow(L.t("工作", "Work"), 28, 0), ShareRow(L.t("家人", "Family"), 15, 0), ShareRow(L.t("未分類", "Unsorted"), 5, 0), ShareRow(L.t("伴侶", "Partner"), 3, 0))
+            return ShareCardData("12/21 – 12/27", rows[0], rows,
+                listOf(3, 1, 0, 0, 0, 0, 1, 6, 14, 18, 12, 11, 22, 16, 9, 10, 13, 17, 21, 26, 34, 39, 28, 12),
+                listOf(ShareStat(ShareItem.MSGS, "1,414", L.t("收到的訊息", "Messages received")), ShareStat(ShareItem.PEOPLE, "28", L.t("互動對象", "People")),
+                    ShareStat(ShareItem.APP, "LINE 62%", L.t("最常用的 App", "Top app")), ShareStat(ShareItem.BUSIEST, "12/23", L.t("最忙的一天．271 則", "Busiest day · 271 msgs")),
+                    ShareStat(ShareItem.STAY, "22h 55m", L.t("停留時間", "Time in chat")), ShareStat(ShareItem.PERSONA, L.t("平衡社交者", "Balanced socialiser"), L.t("社交人格", "Social type"))))
+        }
+        val few = setOf(ShareItem.HOURS, ShareItem.PEOPLE, ShareItem.APP, ShareItem.BUSIEST, ShareItem.STAY, ShareItem.PERSONA)
+        for (lang in listOf("zh", "en")) {
+            L.lang.value = lang
+            ShareTemplate.entries.forEach { t ->
+                ShareFormat.entries.forEach { f ->
+                    save(renderShareCard(sample(false), f, t), "t_${lang}_${t.name}_${f.name}")
+                    if (lang == "zh") {
+                        save(renderShareCard(sample(true).only(few, t), f, t), "few_${t.name}_${f.name}")
+                        save(renderShareCard(sample(true).only(ShareItem.entries.toSet() - ShareItem.RATIO, t), f, t), "min_${t.name}_${f.name}")
+                    }
+                }
+            }
+        }
     }
 }

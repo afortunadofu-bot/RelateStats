@@ -4,11 +4,6 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
-import android.text.TextPaint
-import android.text.TextUtils
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.semantics.Role
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,33 +74,77 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 分享圖：「我的訊息來自誰」，只有關係和比例。
+ * 分享圖的資料、入口卡片與預覽視窗。畫圖本身在 ShareTemplates.kt。
  *
  * ⚠️ **長相要跟 App 畫面明顯不同**，不然直接截圖就好，沒有人需要這張。
- *    所以是深色底的海報，關係用大小不同的圓表示（跟 App 記號的三個圓同一個語言），
- *    顏色固定，不跟深淺色與圖表配色走。
- * ⚠️ **圖上不可以出現任何聯絡人的名字，也不要放訊息總數以外的個資。**
- *    這張圖是要貼到公開地方的，名字屬於別人，不是使用者一個人能決定的。
- *    自訂標籤是使用者自己取的字，照樣顯示，所以分享前一定要先給他看預覽。
- * ⚠️ 數字是「收到的訊息」（incomingCount），跟標籤分佈卡片同一個口徑，
+ * ⚠️ **圖上不可以出現任何聯絡人的名字。** 這張圖是要貼到公開地方的，
+ *    名字屬於別人，不是使用者一個人能決定的。
+ *    自訂標籤是使用者自己取的字，可能就是某個人的名字，所以可以單獨關掉（[ShareItem.TAGS]）。
+ * ⚠️ 比例是「收到的訊息」（incomingCount），跟標籤分佈卡片同一個口徑，
  *    標題因此寫「來自誰」，不能寫成「我把時間花在誰身上」。
  */
-data class ShareRow(val label: String, val percent: Int, val color: Int)
-data class ShareStat(val value: String, val label: String)
+data class ShareRow(val label: String, val percent: Int, val color: Int, val custom: Boolean = false)
+data class ShareStat(val item: ShareItem, val value: String, val label: String)
 
-/**
- * 一次只做**一張**圖，所有資訊都在上面。
- * [hours]：0～23 點各有多少互動。[stats]：最多 6 格重點數字。
- * [hasCustomTag]：圖上有使用者自己取名的標籤，分享前要提醒他看一下。
- */
+/** 使用者可以選要不要放的東西，順序就是選項的順序。 */
+enum class ShareItem(val zh: String, val en: String) {
+    RATIO("訊息來自誰", "Who messages me"),
+    TAGS("自訂標籤", "My own tags"),
+    HOURS("幾點在聊", "Hours"),
+    MSGS("訊息數", "Messages"),
+    PEOPLE("互動對象", "People"),
+    APP("最常用的 App", "Top app"),
+    BUSIEST("最忙的一天", "Busiest day"),
+    STAY("停留時間", "Time in chat"),
+    PERSONA("社交人格", "Social type");
+
+    val label: String get() = L.t(zh, en)
+}
+
+/** [hours]：0～23 點各有多少互動。[stats]：最多 6 格重點數字。 */
 data class ShareCardData(
     val period: String,
     val hero: ShareRow,
     val rows: List<ShareRow>,
     val hours: List<Int> = emptyList(),
-    val stats: List<ShareStat> = emptyList(),
-    val hasCustomTag: Boolean = false
-)
+    val stats: List<ShareStat> = emptyList()
+) {
+    /** 這段期間有哪些東西可以放。沒有自訂標籤就不會出現那個選項。 */
+    val available: List<ShareItem> get() = ShareItem.entries.filter { item ->
+        when (item) {
+            ShareItem.RATIO -> true
+            ShareItem.TAGS -> rows.any { it.custom }
+            ShareItem.HOURS -> hours.any { it > 0 }
+            else -> stats.any { it.item == item }
+        }
+    }
+
+    /**
+     * 拿掉 [hidden] 之後的資料。[t] 的主角不受影響，拿掉就沒有圖了。
+     * 關掉自訂標籤是併進「其他」，不是刪掉，剩下的比例才會是對的。
+     */
+    fun only(hidden: Set<ShareItem>, t: ShareTemplate): ShareCardData {
+        // 收據沒有主角，全部關掉會剩一張空紙，所以至少留下比例
+        val nothing = t.lead == null && available.all { it in hidden || it == ShareItem.TAGS }
+        fun off(i: ShareItem) = i in hidden && i != t.lead && !(nothing && i == ShareItem.RATIO)
+        var shown = rows
+        if (off(ShareItem.TAGS) && rows.any { it.custom }) {
+            val (merged, kept) = rows.partition { it.custom || it.label == L.t("其他", "Others") }
+            shown = kept + ShareRow(L.t("其他", "Others"), merged.sumOf { it.percent }, merged.first().color)
+            shown = shown.sortedByDescending { it.percent }
+        }
+        return copy(
+            hero = shown.firstOrNull { it == hero } ?: shown.filter { it.percent > 0 }.let { live ->
+                // 「來自其他」「來自未分類」當標題沒有意義，先找叫得出名字的
+                val vague = setOf(L.t("其他", "Others"), ContactCategory.displayLabel(ContactCategory.OTHER))
+                live.firstOrNull { it.label !in vague } ?: live.first()
+            },
+            rows = if (off(ShareItem.RATIO)) emptyList() else shown,
+            hours = if (off(ShareItem.HOURS)) emptyList() else hours,
+            stats = stats.filterNot { off(it.item) }
+        )
+    }
+}
 
 /** 分享圖專用的 campaign，跟「分享給朋友」分開算，才知道是哪一個帶人來。 */
 private const val SHARE_CARD_URL =
@@ -127,8 +172,9 @@ fun buildShareCardData(b: RelateViewModel.OverviewBundle, filter: DateFilter, we
         .sortedByDescending { it.incomingCount }
     if (people.none { it.category.id != ContactCategory.OTHER.id }) return null
     val pct = percentsOf(people.map { it.incomingCount })
+    val builtIn = ContactCategory.seedCategories.map { it.id }.toSet()
     val all = people.mapIndexed { i, st ->
-        st.category.id to ShareRow(ContactCategory.displayLabel(st.category), pct[i], st.category.color.toArgb())
+        st.category.id to ShareRow(ContactCategory.displayLabel(st.category), pct[i], st.category.color.toArgb(), st.category.id !in builtIn)
     }
     val hero = all.first { it.first != ContactCategory.OTHER.id }.second
     if (hero.percent == 0) return null
@@ -138,34 +184,31 @@ fun buildShareCardData(b: RelateViewModel.OverviewBundle, filter: DateFilter, we
         rows.drop(MAX_ROWS - 1).sumOf { it.percent },
         AppColors.TextTertiary.toArgb()
     )
-    val builtIn = ContactCategory.seedCategories.map { it.id }.toSet()
-    val shownTags = if (rows.size <= MAX_ROWS) all else all.take(MAX_ROWS - 1)
     return ShareCardData(
         period = sharePeriod(filter, weekStart),
         hero = hero,
         rows = shown,
         hours = (0..23).map { h -> b.heatmap.sumOf { day -> day[h] } },
-        stats = shareStats(b, people),
-        hasCustomTag = shownTags.any { it.first !in builtIn }
+        stats = shareStats(b, people)
     )
 }
 
 /** 訊息數與人數只算「人」（不含系統通知），跟上面的比例同一個口徑。沒有值的格子不放。 */
 private fun shareStats(b: RelateViewModel.OverviewBundle, people: List<CategoryStat>): List<ShareStat> = buildList {
-    add(ShareStat(String.format(Locale.US, "%,d", people.sumOf { it.incomingCount }), L.t("收到的訊息", "Messages received")))
-    add(ShareStat("${b.leaderboard.count { it.category.id != ContactCategory.SYSTEM.id }}", L.t("互動對象", "People")))
+    add(ShareStat(ShareItem.MSGS, String.format(Locale.US, "%,d", people.sumOf { it.incomingCount }), L.t("收到的訊息", "Messages received")))
+    add(ShareStat(ShareItem.PEOPLE, "${b.leaderboard.count { it.category.id != ContactCategory.SYSTEM.id }}", L.t("互動對象", "People")))
     val appTotal = b.appStats.sumOf { it.incomingCount }
     b.appStats.maxByOrNull { it.incomingCount }?.takeIf { it.incomingCount > 0 }?.let {
-        add(ShareStat("${appLabel(it.appName)} ${(it.incomingCount * 100f / appTotal).roundToInt()}%", L.t("最常用的 App", "Top app")))
+        add(ShareStat(ShareItem.APP, "${appLabel(it.appName)} ${(it.incomingCount * 100f / appTotal).roundToInt()}%", L.t("最常用的 App", "Top app")))
     }
     // 只有一天的話，「最忙的一天」就是那天，沒有意義
     val busiest = b.extras.busiestDayCount
     if (busiest in 1 until b.extras.weekdayMsgs + b.extras.weekendMsgs) {
-        add(ShareStat(b.extras.busiestDayLabel, L.t("最忙的一天．$busiest 則", "Busiest day · $busiest msgs")))
+        add(ShareStat(ShareItem.BUSIEST, b.extras.busiestDayLabel, L.t("最忙的一天．$busiest 則", "Busiest day · $busiest msgs")))
     }
     val stay = b.appStats.sumOf { it.totalDurationSeconds }
-    if (stay >= 60) add(ShareStat(formatDuration(stay), L.t("停留時間", "Time in chat")))
-    add(ShareStat(b.persona.title, L.t("社交人格", "Social type")))
+    if (stay >= 60) add(ShareStat(ShareItem.STAY, formatDuration(stay), L.t("停留時間", "Time in chat")))
+    add(ShareStat(ShareItem.PERSONA, b.persona.title, L.t("社交人格", "Social type")))
 }
 
 private fun sharePeriod(filter: DateFilter, weekStart: Int): String {
@@ -230,136 +273,6 @@ fun packBubbles(values: List<Int>, w: Float, h: Float, minR: Float, maxR: Float,
     return out
 }
 
-private const val POSTER_BG = 0xFF0F172A.toInt()
-private const val POSTER_BLUE = 0xFF3B82F6.toInt()
-private val POSTER_GREYS = intArrayOf(
-    0xFFE2E8F0.toInt(), 0xFFB6C0CF.toInt(), 0xFF8C99AD.toInt(), 0xFF5B6B83.toInt(), 0xFF3D4C63.toInt(), 0xFF2F3C51.toInt()
-)
-
-/** 左上角加寬高 */
-data class ShareBox(val x: Float, val y: Float, val w: Float, val h: Float)
-
-/**
- * 四種版面的座標。直式由上往下排，橫式分左右兩欄（左邊關係、右邊時段與數字）。
- * [bars] 是長條圖的範圍，標題寫在它上面、刻度寫在它下面。[statsY] 是第一列數字的基線。
- */
-enum class ShareFormat(
-    val ratio: String, val landscape: Boolean, val w: Int, val h: Int, val pad: Float,
-    val titleY: Float, val headY: Float, val bubbles: ShareBox,
-    val barsTitleY: Float, val bars: ShareBox,
-    val statsY: Float, val statsStep: Float, val footerY: Float
-) {
-    TALL_16_9("16:9", false, 1080, 1920, 80f, 236f, 396f, ShareBox(80f, 460f, 920f, 670f), 1210f, ShareBox(80f, 1244f, 920f, 146f), 1520f, 116f, 1742f),
-    TALL_4_3("4:3", false, 1080, 1440, 80f, 116f, 266f, ShareBox(80f, 320f, 920f, 480f), 862f, ShareBox(80f, 888f, 920f, 112f), 1112f, 104f, 1318f),
-    WIDE_16_9("16:9", true, 1920, 1080, 90f, 136f, 300f, ShareBox(90f, 356f, 940f, 550f), 262f, ShareBox(1130f, 310f, 700f, 190f), 640f, 124f, 950f),
-    WIDE_4_3("4:3", true, 1440, 1080, 72f, 128f, 286f, ShareBox(72f, 340f, 700f, 570f), 262f, ShareBox(840f, 310f, 528f, 190f), 640f, 124f, 950f);
-
-    companion object {
-        fun of(ratio: String, landscape: Boolean) = entries.first { it.ratio == ratio && it.landscape == landscape }
-    }
-}
-
-const val BUBBLE_MIN_R = 58f
-fun bubbleMaxR(box: ShareBox) = minOf(300f, box.h * 0.49f)
-
-fun renderShareCard(data: ShareCardData, f: ShareFormat): Bitmap {
-    val w = f.w
-    val h = f.h
-    val pad = f.pad
-    val white = 0xFFFFFFFF.toInt()
-    val soft = 0xB3FFFFFF.toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val c = android.graphics.Canvas(bmp)
-    c.drawColor(POSTER_BG)
-
-    fun text(size: Float, color: Int, bold: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = size
-        this.color = color
-        typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    }
-    // 自訂標籤可以很長：先縮字，縮到底還是放不下才切斷
-    fun fitted(s: String, p: TextPaint, maxW: Float, minSize: Float): String {
-        while (p.measureText(s) > maxW && p.textSize > minSize) p.textSize -= 2f
-        return TextUtils.ellipsize(s, p, maxW, TextUtils.TruncateAt.END).toString()
-    }
-
-    val period = text(32f, soft).apply { textAlign = Paint.Align.RIGHT }
-    c.drawText(data.period, w - pad, f.titleY, period)
-    val title = text(40f, soft)
-    c.drawText(fitted(L.t("我的訊息都來自誰？", "Who do my messages come from?"), title, (if (f.landscape) f.bubbles.w else w - pad * 2 - period.measureText(data.period) - 32f), 26f), pad, f.titleY, title)
-
-    val big = text(150f, 0xFF60A5FA.toInt(), bold = true)
-    val pct = "${data.hero.percent}%"
-    c.drawText(pct, pad - 6f, f.headY, big)
-    val lineX = pad + big.measureText(pct) + 26f
-    val line = text(74f, white, bold = true)
-    c.drawText(fitted(L.t("來自${data.hero.label}", "from ${data.hero.label}"), line, f.bubbles.x + f.bubbles.w - lineX, 36f), lineX, f.headY, line)
-
-    // 關係：圓的大小就是比例
-    val rows = data.rows.filter { it.percent > 0 }
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    var grey = 0
-    packBubbles(rows.map { it.percent }, f.bubbles.w, f.bubbles.h, BUBBLE_MIN_R, bubbleMaxR(f.bubbles), 12f).forEachIndexed { i, b ->
-        val r = rows[i]
-        val col = if (r === data.hero) POSTER_BLUE else POSTER_GREYS[(grey++).coerceAtMost(POSTER_GREYS.lastIndex)]
-        fill.color = col
-        val cx = f.bubbles.x + b.x
-        val cy = f.bubbles.y + b.y
-        c.drawCircle(cx, cy, b.r, fill)
-        val light = (android.graphics.Color.red(col) * 299 + android.graphics.Color.green(col) * 587 + android.graphics.Color.blue(col) * 114) / 1000 > 145
-        val ink = if (light) POSTER_BG else white
-        val np = text((b.r * 0.52f).coerceIn(32f, 140f), ink, bold = true).apply { textAlign = Paint.Align.CENTER }
-        val lp = text((b.r * 0.27f).coerceIn(24f, 64f), ink).apply { textAlign = Paint.Align.CENTER }
-        c.drawText(fitted(r.label, lp, b.r * 1.62f, 20f), cx, cy - b.r * 0.16f, lp)
-        c.drawText("${r.percent}%", cx, cy + np.textSize * 0.78f - b.r * 0.02f, np)
-    }
-
-    // 幾點在聊：24 根，最高的那根標藍
-    val maxHour = data.hours.maxOrNull() ?: 0
-    if (data.hours.size == 24 && maxHour > 0) {
-        val peak = data.hours.indexOf(maxHour)
-        val box = f.bars
-        val bottom = box.y + box.h
-        c.drawText(L.t("幾點在聊", "Hours you chat"), box.x, f.barsTitleY, text(32f, soft))
-        c.drawText(L.t("最熱絡 $peak:00", "Peak $peak:00"), box.x + box.w, f.barsTitleY, text(32f, white, bold = true).apply { textAlign = Paint.Align.RIGHT })
-        val step = box.w / 24f
-        val side = step * 0.13f
-        data.hours.forEachIndexed { hr, v ->
-            val barH = (v * box.h / maxHour).coerceAtLeast(6f)
-            fill.color = if (hr == peak) POSTER_BLUE else 0xFF5B6B83.toInt()
-            c.drawRoundRect(RectF(box.x + hr * step + side, bottom - barH, box.x + (hr + 1) * step - side, bottom), 6f, 6f, fill)
-        }
-        val tick = text(24f, 0x99FFFFFF.toInt()).apply { textAlign = Paint.Align.CENTER }
-        listOf(0, 6, 12, 18, 23).forEach { c.drawText("$it", box.x + (it + 0.5f) * step, bottom + 34f, tick) }
-    }
-
-    // 重點數字：最多六格，直式三欄、橫式兩欄，跟長條圖同寬
-    val cols = if (f.landscape || data.stats.size == 4) 2 else 3
-    val cell = f.bars.w / cols
-    data.stats.take(6).forEachIndexed { i, st ->
-        val x = f.bars.x + (i % cols) * cell
-        val y = f.statsY + (i / cols) * f.statsStep
-        val vp = text(if (f == ShareFormat.TALL_4_3) 46f else 52f, white, bold = true)
-        c.drawText(fitted(st.value, vp, cell - 24f, 22f), x, y, vp)
-        val lp = text(26f, soft)
-        c.drawText(fitted(st.label, lp, cell - 24f, 20f), x, y + 37f, lp)
-    }
-
-    // 署名：記號比例同 BrandMark，顏色固定
-    val m = 64f
-    val my = f.footerY
-    fill.color = 0xFF1E293B.toInt()
-    c.drawRoundRect(RectF(pad, my, pad + m, my + m), m * 0.26f, m * 0.26f, fill)
-    listOf(Triple(0.278f, 0.083f, 0x8CFFFFFF.toInt()), Triple(0.444f, 0.120f, 0xD9FFFFFF.toInt()), Triple(0.648f, 0.167f, POSTER_BLUE))
-        .forEach { (cx, rr, col) ->
-            fill.color = col
-            c.drawCircle(pad + m * cx, my + m / 2, m * rr, fill)
-        }
-    c.drawText("RelateStats", pad + m + 20f, my + 28f, text(32f, white, bold = true))
-    c.drawText(L.t("Android 限定．Google Play 免費下載", "Android only · Free on Google Play"), pad + m + 20f, my + 61f, text(25f, soft))
-    return bmp
-}
-
 /**
  * 概況頁上的分享入口：左邊一句結果加按鈕，右邊是成品縮圖。
  *
@@ -414,7 +327,7 @@ fun ShareEntryCard(data: ShareCardData) {
     if (open) ShareCardDialog(data) { open = false }
 }
 
-private fun shareCardIntent(context: Context, bmp: Bitmap): Intent? = runCatching {
+private fun shareCardIntent(context: Context, bmp: Bitmap, t: ShareTemplate): Intent? = runCatching {
     val dir = File(context.cacheDir, "sharecard").apply { mkdirs() }
     dir.listFiles()?.forEach { runCatching { it.delete() } }
     val file = File(dir, "RelateStats_${System.currentTimeMillis()}.png")
@@ -423,62 +336,134 @@ private fun shareCardIntent(context: Context, bmp: Bitmap): Intent? = runCatchin
     Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_TEXT, L.t("我的訊息都來自誰？你的呢？\n", "Who do my messages come from? How about yours?\n") + SHARE_CARD_URL)
+        putExtra(Intent.EXTRA_TEXT, (
+            if (t == ShareTemplate.CLOCK) L.t("我都幾點在聊？你呢？\n", "When do I chat? How about you?\n")
+            else L.t("我的訊息都來自誰？你的呢？\n", "Who do my messages come from? How about yours?\n")
+        ) + SHARE_CARD_URL)
         clipData = ClipData.newRawUri("", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }.getOrNull()
 
+/** 預覽視窗上選的東西，記住上一次的，不用每次重選。 */
+private data class ShareChoice(val template: ShareTemplate, val format: ShareFormat, val hidden: Set<ShareItem>) {
+    fun save() = DataRepository.setShareChoice("${template.name}|${format.name}|${hidden.joinToString(",") { it.name }}")
+
+    companion object {
+        fun load(): ShareChoice {
+            val p = DataRepository.shareChoice().split("|")
+            return ShareChoice(
+                ShareTemplate.entries.firstOrNull { it.name == p.getOrNull(0) } ?: ShareTemplate.BUBBLES,
+                ShareFormat.entries.firstOrNull { it.name == p.getOrNull(1) } ?: ShareFormat.TALL_16_9,
+                p.getOrNull(2).orEmpty().split(",").mapNotNull { n -> ShareItem.entries.firstOrNull { it.name == n } }.toSet()
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShareCardDialog(data: ShareCardData, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var ratio by rememberSaveable { mutableStateOf("16:9") }
-    var wide by rememberSaveable { mutableStateOf(false) }
-    val format = ShareFormat.of(ratio, wide)
-    // 換比例時先留著上一張，畫好才換，不會閃一下空白
-    val drawn by produceState<Pair<ShareFormat, Bitmap>?>(null, data, format, L.isEn) {
-        value = withContext(Dispatchers.Default) { runCatching { format to renderShareCard(data, format) }.getOrNull() }
+    var pick by remember { mutableStateOf(ShareChoice.load()) }
+    fun choose(c: ShareChoice) { pick = c; c.save() }
+    val format = pick.format
+    // 換選項時先留著上一張，畫好才換，不會閃一下空白
+    val drawn by produceState<Pair<ShareChoice, Bitmap>?>(null, data, pick, L.isEn) {
+        val want = pick
+        value = withContext(Dispatchers.Default) {
+            runCatching { want to renderShareCard(data.only(want.hidden, want.template), want.format, want.template) }.getOrNull()
+        }
+    }
+    val thumbs by produceState<Map<ShareTemplate, Bitmap>>(emptyMap(), data, L.isEn) {
+        ShareTemplate.entries.forEach { t ->
+            val small = withContext(Dispatchers.Default) {
+                runCatching {
+                    val full = renderShareCard(data, ShareFormat.TALL_4_3, t)
+                    Bitmap.createScaledBitmap(full, 216, 288, true).also { if (it !== full) full.recycle() }
+                }.getOrNull()
+            }
+            if (small != null) value = value + (t to small)
+        }
     }
     val screenH = LocalConfiguration.current.screenHeightDp
-    val maxH = (screenH * 0.86f).dp
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = maxH)
-                .background(AppColors.Background, RoundedCornerShape(D.Radius))
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxWidth().heightIn(max = (screenH * 0.92f).dp)
+                .background(AppColors.Surface, RoundedCornerShape(D.Radius))
                 .padding(16.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                SegBar(listOf("16:9" to "16:9", "4:3" to "4:3"), ratio) { ratio = it }
-                SegBar(listOf("V" to L.t("直式", "Portrait"), "H" to L.t("橫式", "Landscape")), if (wide) "H" else "V") { wide = it == "H" }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            // 高度固定：換比例時按鈕不會跳位置，直式 16:9 也不會把「分享」擠出畫面
-            Box(modifier = Modifier.fillMaxWidth().height((screenH * 0.52f).dp), contentAlignment = Alignment.Center) {
-                drawn?.let { (fmt, image) ->
-                    Image(
-                        bitmap = image.asImageBitmap(),
-                        contentDescription = L.t("分享圖預覽：${data.hero.percent}% 來自${data.hero.label}", "Preview: ${data.hero.percent}% from ${data.hero.label}"),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.aspectRatio(fmt.w.toFloat() / fmt.h, matchHeightConstraintsFirst = !fmt.landscape).clip(RoundedCornerShape(D.Radius))
-                    )
+            // 小螢幕或大字體時只捲這一段，「分享」永遠看得到
+            Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ShareTemplate.entries.forEach { t ->
+                        val on = t == pick.template
+                        Column(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .selectable(selected = on, role = Role.RadioButton) { choose(pick.copy(template = t)) },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f)
+                                    .border(if (on) 2.dp else 1.dp, if (on) AppColors.ActiveBlue else AppColors.BorderLight, RoundedCornerShape(10.dp))
+                                    .padding(4.dp)
+                            ) {
+                                thumbs[t]?.let {
+                                    Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp)))
+                                }
+                            }
+                            Text(t.label, fontSize = T.Label, maxLines = 1, softWrap = false,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                                color = if (on) AppColors.TextPrimary else AppColors.TextSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    SegBar(listOf("16:9" to "16:9", "4:3" to "4:3"), format.ratio) { choose(pick.copy(format = ShareFormat.of(it, format.landscape))) }
+                    SegBar(listOf("V" to L.t("直式", "Portrait"), "H" to L.t("橫式", "Landscape")), if (format.landscape) "H" else "V") {
+                        choose(pick.copy(format = ShareFormat.of(format.ratio, it == "H")))
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                // 高度固定：換比例時下面的選項不會跳位置
+                Box(modifier = Modifier.fillMaxWidth().height((screenH * 0.38f).dp), contentAlignment = Alignment.Center) {
+                    drawn?.let { (choice, image) ->
+                        val fmt = choice.format
+                        Image(
+                            bitmap = image.asImageBitmap(),
+                            contentDescription = L.t("分享圖預覽：${choice.template.label}", "Preview: ${choice.template.label}"),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.aspectRatio(fmt.w.toFloat() / fmt.h, matchHeightConstraintsFirst = !fmt.landscape)
+                                .clip(RoundedCornerShape(10.dp)).border(1.dp, AppColors.BorderLight, RoundedCornerShape(10.dp))
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(L.t("要放哪些", "What to include"), fontSize = T.Label, fontWeight = FontWeight.Bold, color = AppColors.TextSecondary)
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    data.available.filter { it != pick.template.lead }.forEach { item ->
+                        // 不放「訊息來自誰」的話，標籤也不會出現在圖上
+                        val hasRows = data.only(pick.hidden, pick.template).rows.isNotEmpty()
+                        if (item == ShareItem.TAGS && !hasRows) return@forEach
+                        ShareChip(item.label, if (item == ShareItem.RATIO) hasRows else item !in pick.hidden) { on ->
+                            choose(pick.copy(hidden = if (on) pick.hidden - item else pick.hidden + item))
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            if (data.hasCustomTag) {
-                Text(
-                    L.t("自己取的標籤會照樣顯示，分享前看一下。", "Tags you named yourself appear as written, so check before sharing."),
-                    fontSize = T.Label, color = AppColors.TextSecondary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text(L.t("取消", "Cancel"), color = AppColors.TextSecondary) }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
-                    enabled = drawn?.first == format,
+                    // 只分享畫面上看到的那一張
+                    enabled = drawn?.first == pick,
                     onClick = {
-                        val ok = drawn?.second?.let { shareCardIntent(context, it) }?.let { i ->
+                        val ok = drawn?.let { shareCardIntent(context, it.second, it.first.template) }?.let { i ->
                             runCatching { context.startActivity(Intent.createChooser(i, L.t("分享圖片", "Share image"))) }.isSuccess
                         } ?: false
                         if (ok) onDismiss()
@@ -489,5 +474,26 @@ fun ShareCardDialog(data: ShareCardData, onDismiss: () -> Unit) {
                 ) { Text(L.t("分享", "Share"), fontWeight = FontWeight.Bold) }
             }
         }
+    }
+}
+
+@Composable
+private fun ShareChip(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier.clip(shape)
+            .background(if (on) AppColors.ActiveBlue.copy(alpha = 0.12f) else Color.Transparent)
+            .border(1.dp, if (on) AppColors.ActiveBlue else AppColors.BorderStrong, shape)
+            .toggleable(value = on, role = Role.Checkbox, onValueChange = onChange)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (on) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = AppColors.ActiveBlue, modifier = Modifier.size(13.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Text(label, fontSize = T.Label, maxLines = 1, softWrap = false,
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+            color = if (on) AppColors.TextPrimary else AppColors.TextSecondary)
     }
 }
