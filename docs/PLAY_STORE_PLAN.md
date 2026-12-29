@@ -98,7 +98,7 @@ App 取得那個檔案的長期寫入權限，每晚覆寫它，**上傳由 Goog
 4. 建置：
 
 ```
-$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"; .\gradlew.bat bundleRelease
+$env:JAVA_HOME="C:\Users\user\android-toolchain\jdk-21"; .\gradlew.bat bundleRelease
 ```
 
 產出：`app/build/outputs/bundle/release/app-release.aab`

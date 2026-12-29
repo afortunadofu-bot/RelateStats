@@ -1237,6 +1237,7 @@ class Sec(val id: String, val label: String, val body: @Composable () -> Unit)
  */
 val OVERVIEW_SECTIONS: List<Pair<String, String>> = listOf(
     "ov_kpi" to "重點數字",
+    "ov_share" to "分享圖",
     "ov_apps" to "平台分佈",
     "ov_cats" to "標籤分佈",
     "ov_top" to "互動對象 Top 5",
@@ -1245,6 +1246,16 @@ val OVERVIEW_SECTIONS: List<Pair<String, String>> = listOf(
     "ov_lengths" to "訊息長度分佈",
     "ov_calls" to "通話統計"
 )
+
+/**
+ * 排過順序的人，存檔裡沒有新區塊的 id，照原本的規則會掉到最後面。
+ * 分享圖放最後面等於沒有，所以補在重點數字後面；使用者之後自己拖過就照他的。
+ */
+fun withNewOverviewSections(order: List<String>): List<String> {
+    if ("ov_share" in order || order.none { it.startsWith("ov_") }) return order
+    val at = order.indexOf("ov_kpi") + 1
+    return order.take(at) + "ov_share" + order.drop(at)
+}
 
 val INSIGHT_SECTIONS: List<Pair<String, String>> = listOf(
     "delta" to "與上期比較",
@@ -1348,6 +1359,7 @@ fun lengthLabel(zh: String): String = if (L.isEn) zh.replace(" 字", " chars") e
 /** 「調整區塊」清單上的名稱。英文要跟各區塊 Sec(...) 的標題一致 */
 fun sectionLabel(id: String, zh: String): String = if (!L.isEn) zh else when (id) {
     "ov_kpi" -> "Key numbers"
+    "ov_share" -> "Share image"
     "ov_apps" -> "By app"
     "ov_cats" -> "By tag"
     "ov_top" -> "Top 5 contacts"
@@ -1378,7 +1390,8 @@ fun dayWithWeekFormat(): SimpleDateFormat =
 
 data class SocialPersona(val title: String, val description: String, val emoji: String) {
     companion object {
-        val ALL_TYPES = listOf(
+        // getter：寫成常數的話只在第一次載入時算一次，切語言後會停在舊的語言
+        val ALL_TYPES: List<SocialPersona> get() = listOf(
             SocialPersona(L.t("與世無爭", "Off the grid"), L.t("保留了能量給自己，享受遠離喧囂的寧靜。\n(無任何互動紀錄)", "You kept your energy for yourself and enjoyed the quiet.\n(No activity recorded)"), "🍃"),
             SocialPersona(L.t("靜默傾聽者", "Silent listener"), L.t("花了不少時間在對話中，或許正反覆閱讀或默默陪伴。\n(有較長停留時間但無訊息)", "You spend real time in conversations — rereading, or simply being there.\n(Long stays, no messages)"), "🦉"),
             SocialPersona(L.t("潛水觀察員", "Quiet observer"), L.t("快速滑過對話不留痕跡，偶爾看看大家在聊什麼。\n(極短暫停留且無訊息)", "You skim through chats without leaving a trace, checking in now and then.\n(Very brief stays, no messages)"), "🤿"),
@@ -9264,7 +9277,8 @@ fun OverviewView(viewModel: RelateViewModel) {
     // 依存檔順序排好的完整區塊清單；沒排到的接在後面
     val ovMeta = remember(secOrder) {
         val byId = OVERVIEW_SECTIONS.associateBy { it.first }
-        secOrder.mapNotNull { byId[it] } + OVERVIEW_SECTIONS.filter { it.first !in secOrder }
+        val order = withNewOverviewSections(secOrder)
+        order.mapNotNull { byId[it] } + OVERVIEW_SECTIONS.filter { it.first !in order }
     }
 
     if (showSectionEditor) {
@@ -9506,6 +9520,11 @@ fun OverviewView(viewModel: RelateViewModel) {
             }
         })
 
+        // ── 分享圖入口：有分類過的人才有東西可以分享（見 ShareCard.kt） ──
+        buildShareCardData(bundle, filter, weekStartDay)?.let { shareData ->
+            sections.add(Sec("ov_share", L.t("分享圖", "Share image")) { ShareEntryCard(shareData) })
+        }
+
         // ── 平台分佈（表格） ──
         if (appStats.isNotEmpty()) {
             sections.add(Sec("ov_apps", L.t("平台分佈", "By app")) {
@@ -9633,17 +9652,6 @@ fun OverviewView(viewModel: RelateViewModel) {
                             }
                         )
                     }
-                    // 分享圖：只有關係和比例，沒有名字（見 ShareCard.kt）
-                    val shareData = remember(catStats, filter, weekStartDay, L.isEn, AppColors.darkState.value) {
-                        buildShareCardData(catStats, filter, weekStartDay)
-                    }
-                    if (shareData != null) {
-                        var showShareCard by remember { mutableStateOf(false) }
-                        TextButton(onClick = { showShareCard = true }, modifier = Modifier.align(Alignment.End)) {
-                            Text(L.t("做成分享圖（沒有名字）", "Make a shareable image (no names)"), fontSize = T.Label, fontWeight = FontWeight.Bold)
-                        }
-                        if (showShareCard) ShareCardDialog(shareData) { showShareCard = false }
-                    }
                 }
             })
         }
@@ -9690,7 +9698,8 @@ fun OverviewView(viewModel: RelateViewModel) {
 
         // 依存檔順序排；沒排到的（新版新增的區塊）接在後面
         val ovById = sections.associateBy { it.id }
-        val ovOrdered = secOrder.mapNotNull { ovById[it] } + sections.filter { it.id !in secOrder }
+        val order = withNewOverviewSections(secOrder)
+        val ovOrdered = order.mapNotNull { ovById[it] } + sections.filter { it.id !in order }
         ovOrdered.filter { it.id !in secHidden }.forEach { sc -> item(key = sc.id) { sc.body() } }
 
 
@@ -13866,7 +13875,7 @@ val USER_GUIDE = listOf(
             "跳出提示後是背景下載，下載期間 App 照常可以用，載完才問你要不要重啟安裝。⚠️ 這是問手機上的 Play 商店 App，不是 RelateStats 自己連網 —— 它沒有網路權限。只有從 Play 商店安裝的版本才會有這個提示。",
             "更新完也不會每次都跳說明，只有改動比較大的版本才會。每一版改了什麼都在「設定 → 關於 → 更新紀錄」。",
             "「關於 → 請我喝杯咖啡」會開贊助頁，那杯咖啡是贊助作者。這個 App 不收費，也沒有任何付費功能，請不請都一樣好用。",
-            "「設定 → 分享給朋友」會用系統分享把介紹文字和 Play 商店連結傳出去。想分享自己的結果，到概況的「標籤分佈」按「做成分享圖」：圖上只有各種關係的比例，沒有任何人的名字，分享前會先給你看。",
+            "「設定 → 分享給朋友」會用系統分享把介紹文字和 Play 商店連結傳出去。想分享自己的結果，按概況的「做成分享圖」，會把各種關係的比例、幾點在聊、最常用的 App 這些重點放進一張圖，分享前先給你看。聯絡人都還沒分類時不會出現；不想看到這張卡片，可以從「☰ 排序」藏起來。",
             "概況頁的「通話統計」會顯示總通數與總時長。點「點看是誰」或任何一個方向標籤，名單裡每個人各自有「每一通的時長」可以展開，列出每通的時間、方向與秒數（只列最近 30 通）。未接沒有秒數；接通但抓不到秒數的會寫明，不會顯示成 0 秒。",
             "「設定 → 功能許願」會用瀏覽器開一張 Google 表單，想要什麼功能寫在那裡，送出就直接進到開發者的清單。",
             "「設定 → 看大家的願望」打開公開的許願板，上面是大家送出的願望。⚠️ 送出之後就會直接出現在上面，所以不要把任何人的真實姓名或聯絡方式寫進願望裡。",
@@ -14001,7 +14010,7 @@ val USER_GUIDE_EN = listOf(
             "After the prompt the download happens in the background, the app keeps working, and you are only asked about restarting once it is ready. ⚠️  That asks the Play Store app on your phone — RelateStats is not going online, it has no internet permission. Only copies installed from the Play Store see this prompt.",
             "Nor does every update pop up a summary; only the larger ones do. What changed in each version is always in Settings → About → Version & updates.",
             "About → Buy me a coffee opens a sponsorship page; the coffee supports the author. This app is free and has no paid features — it works exactly the same whether you buy one or not.",
-            "Settings → Share with a friend uses the system share sheet to send a short introduction and the Play Store link. To share your own result, tap Make a shareable image under By tag on Overview: it shows only the percentage for each relationship, never a name, and you see it before it is shared.",
+            "Settings → Share with a friend uses the system share sheet to send a short introduction and the Play Store link. To share your own result, tap Make a share image on Overview: it puts the share of each relationship, the hours you chat, your top app and other highlights into one picture, and you see it before it is shared. It appears once some contacts are tagged, and you can hide the card from the same list you use to reorder sections.",
             "Calls on the Overview page shows the total number and total duration. Tap See who or any direction label, and each person in the list has a Length of each call section you can expand, listing the time, direction and seconds of every call (the last 30 only). Missed calls have no duration; connected calls with no duration say so rather than showing 0s.",
             "Settings → Request a feature opens a Google Form in your browser; whatever you send goes straight onto the developer's list.",
             "Settings → See everyone's wishes opens the public wish board. ⚠️  What you send appears there immediately, so never put anyone's real name or contact details in a wish.",
@@ -14112,7 +14121,7 @@ val USER_FAQ = listOf(
     "想截圖分享，但不想露出朋友的名字？" to
         "到「設定 → 偏好」打開「截圖模式」，所有聯絡人名字會換成假名字，數字與圖表不變。" +
         "只改畫面、不改資料；開啟期間暫停編輯聯絡人，重開 App 會自動關閉。" +
-        "只想分享比例的話，用概況「標籤分佈」裡的「做成分享圖」更快，圖上本來就沒有名字。",
+        "只想分享比例的話，用概況的「做成分享圖」更快，圖上本來就沒有名字。",
     "想回報問題或給建議？" to
         "到「設定 → 意見回饋」，選類型、寫幾句話，App 會把手機型號、Android 版本與 App 版本一起帶進郵件草稿，" +
         "用你自己的郵件 App 寄給開發者。不會附上你的聊天紀錄或任何統計資料。",
@@ -14190,7 +14199,7 @@ val USER_FAQ_EN = listOf(
     "I want to share a screenshot without showing my friends' names." to
         "Turn on Screenshot mode under Settings → Preferences. Every contact name is replaced with a fake one; the numbers and charts stay real. " +
         "It only changes the display, never the data; editing contacts is paused while it is on, and restarting the app turns it off. " +
-        "If you only want to share percentages, Make a shareable image under By tag on Overview is quicker: it never has names on it.",
+        "If you only want to share percentages, Make a share image on Overview is quicker: it never has names on it.",
     "How do I report a problem or suggest something?" to
         "Settings → Feedback & wishes → Report a problem. Pick a type, write a few lines, and the app adds your phone model, Android version and app version " +
         "to a draft in your own mail app. Your chats and statistics are never attached.",
@@ -15850,7 +15859,7 @@ const val UPDATE_STALE_DAYS = 30
  */
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "概況的「標籤分佈」可以做成分享圖：家人、朋友、工作各佔多少，圖上沒有任何人的名字。"
+        "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去。"
     ),
     "1.1.17" to listOf(
         "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
@@ -16033,7 +16042,7 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
  */
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
-        "By tag on Overview can now be turned into a shareable image: how much comes from family, friends and work, with no names on it."
+        "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture you can share."
     ),
     "1.1.17" to listOf(
         "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",

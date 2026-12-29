@@ -12,44 +12,70 @@ import android.text.TextUtils
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 分享圖：「我的訊息來自誰」，只有關係和比例。
  *
+ * ⚠️ **長相要跟 App 畫面明顯不同**，不然直接截圖就好，沒有人需要這張。
+ *    所以是深藍底的海報，關係用大小不同的圓表示（跟 App 記號的三個圓同一個語言），
+ *    顏色固定，不跟深淺色與圖表配色走。
  * ⚠️ **圖上不可以出現任何聯絡人的名字，也不要放訊息總數以外的個資。**
  *    這張圖是要貼到公開地方的，名字屬於別人，不是使用者一個人能決定的。
  *    自訂標籤是使用者自己取的字，照樣顯示，所以分享前一定要先給他看預覽。
@@ -57,7 +83,21 @@ import java.util.Locale
  *    標題因此寫「來自誰」，不能寫成「我把時間花在誰身上」。
  */
 data class ShareRow(val label: String, val percent: Int, val color: Int)
-data class ShareCardData(val period: String, val hero: ShareRow, val rows: List<ShareRow>)
+data class ShareStat(val value: String, val label: String)
+
+/**
+ * 一次只做**一張**圖，所有資訊都在上面。
+ * [hours]：0～23 點各有多少互動。[stats]：最多 6 格重點數字。
+ * [hasCustomTag]：圖上有使用者自己取名的標籤，分享前要提醒他看一下。
+ */
+data class ShareCardData(
+    val period: String,
+    val hero: ShareRow,
+    val rows: List<ShareRow>,
+    val hours: List<Int> = emptyList(),
+    val stats: List<ShareStat> = emptyList(),
+    val hasCustomTag: Boolean = false
+)
 
 /** 分享圖專用的 campaign，跟「分享給朋友」分開算，才知道是哪一個帶人來。 */
 private const val SHARE_CARD_URL =
@@ -80,8 +120,8 @@ fun percentsOf(values: List<Int>): List<Int> {
  * 沒有任何一種「已經分類」的關係時回傳 null —— 整張圖只寫「未分類 100%」沒有分享的意義。
  * 系統通知不是人，不算進來。
  */
-fun buildShareCardData(stats: List<CategoryStat>, filter: DateFilter, weekStart: Int): ShareCardData? {
-    val people = stats.filter { it.category.id != ContactCategory.SYSTEM.id && it.incomingCount > 0 }
+fun buildShareCardData(b: RelateViewModel.OverviewBundle, filter: DateFilter, weekStart: Int): ShareCardData? {
+    val people = b.catStats.filter { it.category.id != ContactCategory.SYSTEM.id && it.incomingCount > 0 }
         .sortedByDescending { it.incomingCount }
     if (people.none { it.category.id != ContactCategory.OTHER.id }) return null
     val pct = percentsOf(people.map { it.incomingCount })
@@ -92,11 +132,38 @@ fun buildShareCardData(stats: List<CategoryStat>, filter: DateFilter, weekStart:
     if (hero.percent == 0) return null
     val rows = all.map { it.second }
     val shown = if (rows.size <= MAX_ROWS) rows else rows.take(MAX_ROWS - 1) + ShareRow(
-        L.t("其他", "Everyone else"),
+        L.t("其他", "Others"),
         rows.drop(MAX_ROWS - 1).sumOf { it.percent },
         AppColors.TextTertiary.toArgb()
     )
-    return ShareCardData(sharePeriod(filter, weekStart), hero, shown)
+    val builtIn = ContactCategory.seedCategories.map { it.id }.toSet()
+    val shownTags = if (rows.size <= MAX_ROWS) all else all.take(MAX_ROWS - 1)
+    return ShareCardData(
+        period = sharePeriod(filter, weekStart),
+        hero = hero,
+        rows = shown,
+        hours = (0..23).map { h -> b.heatmap.sumOf { day -> day[h] } },
+        stats = shareStats(b, people),
+        hasCustomTag = shownTags.any { it.first !in builtIn }
+    )
+}
+
+/** 訊息數與人數只算「人」（不含系統通知），跟上面的比例同一個口徑。沒有值的格子不放。 */
+private fun shareStats(b: RelateViewModel.OverviewBundle, people: List<CategoryStat>): List<ShareStat> = buildList {
+    add(ShareStat(String.format(Locale.US, "%,d", people.sumOf { it.incomingCount }), L.t("收到的訊息", "Messages received")))
+    add(ShareStat("${people.sumOf { it.peopleCount }}", L.t("互動對象", "People")))
+    val appTotal = b.appStats.sumOf { it.incomingCount }
+    b.appStats.maxByOrNull { it.incomingCount }?.takeIf { it.incomingCount > 0 }?.let {
+        add(ShareStat("${appLabel(it.appName)} ${(it.incomingCount * 100f / appTotal).roundToInt()}%", L.t("最常用的 App", "Top app")))
+    }
+    // 只有一天的話，「最忙的一天」就是那天，沒有意義
+    val busiest = b.extras.busiestDayCount
+    if (busiest in 1 until b.extras.weekdayMsgs + b.extras.weekendMsgs) {
+        add(ShareStat(b.extras.busiestDayLabel, L.t("最忙的一天．$busiest 則", "Busiest day · $busiest msgs")))
+    }
+    val stay = b.appStats.sumOf { it.totalDurationSeconds }
+    if (stay >= 60) add(ShareStat(formatDuration(stay), L.t("停留時間", "Time in chat")))
+    add(ShareStat(b.persona.title, L.t("社交人格", "Social type")))
 }
 
 private fun sharePeriod(filter: DateFilter, weekStart: Int): String {
@@ -115,17 +182,68 @@ private fun sharePeriod(filter: DateFilter, weekStart: Int): String {
     }
 }
 
+data class Bubble(val x: Float, val y: Float, val r: Float)
+
+/**
+ * 把圓一個一個貼著排進 [w]×[h]，再整團放大到剛好放得下，回傳的座標以左上角為原點。
+ * 面積照比例；太小的圓會放大到 [minR]，不然裡面寫不下字（數字有印出來，不會誤導）。
+ */
+fun packBubbles(values: List<Int>, w: Float, h: Float, minR: Float, maxR: Float, gap: Float): List<Bubble> {
+    if (values.isEmpty()) return emptyList()
+    var floor = 0f
+    var out = emptyList<Bubble>()
+    repeat(10) {
+        val radii = values.map { sqrt(it.coerceAtLeast(0).toFloat()).coerceAtLeast(maxOf(floor, 0.01f)) }
+        val g = gap * (radii.max() / maxR)
+        val placed = ArrayList<Bubble>()
+        // 整團放進框裡要縮多少：越小越好，最大的那個決定
+        fun spread(extra: Bubble?): Float {
+            val all = if (extra == null) placed else placed + extra
+            val bw = all.maxOf { it.x + it.r } - all.minOf { it.x - it.r }
+            val bh = all.maxOf { it.y + it.r } - all.minOf { it.y - it.r }
+            return maxOf(bw / w, bh / h)
+        }
+        radii.forEachIndexed { i, r ->
+            if (i == 0) { placed.add(Bubble(0f, 0f, r)); return@forEachIndexed }
+            val spots = ArrayList<Bubble>()
+            placed.forEach { a ->
+                for (deg in 0 until 360 step 6) {
+                    val t = Math.toRadians(deg.toDouble())
+                    val d = a.r + r + g
+                    spots.add(Bubble(a.x + d * cos(t).toFloat(), a.y + d * sin(t).toFloat(), r))
+                }
+            }
+            val ok = spots.filter { p -> placed.all { q -> hypot(p.x - q.x, p.y - q.y) >= p.r + q.r + g * 0.98f } }
+            placed.add(ok.minWith(compareBy({ spread(it) }, { hypot(it.x - placed[0].x, it.y - placed[0].y) })))
+        }
+        val k = minOf(1f / spread(null), maxR / radii.max())
+        val minX = placed.minOf { it.x - it.r }
+        val minY = placed.minOf { it.y - it.r }
+        val offX = (w - (placed.maxOf { it.x + it.r } - minX) * k) / 2
+        val offY = (h - (placed.maxOf { it.y + it.r } - minY) * k) / 2
+        out = placed.map { Bubble((it.x - minX) * k + offX, (it.y - minY) * k + offY, it.r * k) }
+        if (out.minOf { it.r } >= minR * 0.99f) return out
+        floor = minR / k
+    }
+    return out
+}
+
+private const val POSTER_BG = 0xFF0F172A.toInt()
+private const val POSTER_BLUE = 0xFF3B82F6.toInt()
+private val POSTER_GREYS = intArrayOf(
+    0xFFE2E8F0.toInt(), 0xFFB6C0CF.toInt(), 0xFF8C99AD.toInt(), 0xFF5B6B83.toInt(), 0xFF3D4C63.toInt(), 0xFF2F3C51.toInt()
+)
+
 /** 1080×1350（4:5），IG 與 Threads 的動態都不會被裁到。 */
 fun renderShareCard(data: ShareCardData): Bitmap {
     val w = 1080
     val h = 1350
-    val pad = 88f
+    val pad = 80f
+    val white = 0xFFFFFFFF.toInt()
+    val soft = 0xB3FFFFFF.toInt()
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(bmp)
-    val ink = AppColors.TextPrimary.toArgb()
-    val soft = AppColors.TextSecondary.toArgb()
-    val track = AppColors.BorderLight.toArgb()
-    c.drawColor(AppColors.Surface.toArgb())
+    c.drawColor(POSTER_BG)
 
     fun text(size: Float, color: Int, bold: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = size
@@ -138,51 +256,132 @@ fun renderShareCard(data: ShareCardData): Bitmap {
         return TextUtils.ellipsize(s, p, maxW, TextUtils.TruncateAt.END).toString()
     }
 
-    val title = text(46f, ink, bold = true)
-    c.drawText(fitted(L.t("我的訊息都來自誰？", "Who do my messages come from?"), title, w - pad * 2, 32f), pad, 136f, title)
-    c.drawText(data.period, pad, 194f, text(36f, soft))
+    val period = text(32f, soft).apply { textAlign = Paint.Align.RIGHT }
+    c.drawText(data.period, w - pad, 110f, period)
+    val title = text(40f, soft)
+    c.drawText(fitted(L.t("我的訊息都來自誰？", "Who do my messages come from?"), title, w - pad * 2 - period.measureText(data.period) - 32f, 26f), pad, 110f, title)
 
-    val big = text(230f, ink, bold = true)
-    c.drawText("${data.hero.percent}%", pad - 8f, 440f, big)
-    val heroLine = text(64f, ink, bold = true)
-    c.drawText(fitted(L.t("來自${data.hero.label}", "from ${data.hero.label}"), heroLine, w - pad * 2, 40f), pad, 536f, heroLine)
+    val big = text(150f, 0xFF60A5FA.toInt(), bold = true)
+    val pct = "${data.hero.percent}%"
+    c.drawText(pct, pad - 6f, 256f, big)
+    val lineX = pad + big.measureText(pct) + 26f
+    val line = text(74f, white, bold = true)
+    c.drawText(fitted(L.t("來自${data.hero.label}", "from ${data.hero.label}"), line, w - pad - lineX, 40f), lineX, 256f, line)
 
-    val top = 640f
-    val rowH = 88f
-    val labelW = 250f
-    val pctW = 120f
-    val barX = pad + labelW
-    val barW = w - pad * 2 - labelW - pctW
+    // 關係：圓的大小就是比例
+    val rows = data.rows.filter { it.percent > 0 }
     val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    data.rows.forEachIndexed { i, r ->
-        val y = top + i * rowH
-        val lp = text(38f, ink)
-        c.drawText(fitted(r.label, lp, labelW - 24f, 28f), pad, y + 13f, lp)
-        fill.color = track
-        c.drawRoundRect(RectF(barX, y - 11f, barX + barW, y + 11f), 11f, 11f, fill)
-        if (r.percent > 0) {
-            fill.color = r.color
-            c.drawRoundRect(RectF(barX, y - 11f, barX + (barW * r.percent / 100f).coerceAtLeast(22f), y + 11f), 11f, 11f, fill)
+    var grey = 0
+    packBubbles(rows.map { it.percent }, w - pad * 2, 430f, 58f, 210f, 12f).forEachIndexed { i, b ->
+        val r = rows[i]
+        val col = if (r === data.hero) POSTER_BLUE else POSTER_GREYS[(grey++).coerceAtMost(POSTER_GREYS.lastIndex)]
+        fill.color = col
+        val cx = pad + b.x
+        val cy = 306f + b.y
+        c.drawCircle(cx, cy, b.r, fill)
+        val light = (android.graphics.Color.red(col) * 299 + android.graphics.Color.green(col) * 587 + android.graphics.Color.blue(col) * 114) / 1000 > 145
+        val ink = if (light) POSTER_BG else white
+        val np = text((b.r * 0.52f).coerceIn(32f, 110f), ink, bold = true).apply { textAlign = Paint.Align.CENTER }
+        val lp = text((b.r * 0.27f).coerceIn(24f, 52f), ink).apply { textAlign = Paint.Align.CENTER }
+        c.drawText(fitted(r.label, lp, b.r * 1.62f, 20f), cx, cy - b.r * 0.16f, lp)
+        c.drawText("${r.percent}%", cx, cy + np.textSize * 0.78f - b.r * 0.02f, np)
+    }
+
+    // 幾點在聊：24 根，最高的那根標藍
+    val maxHour = data.hours.maxOrNull() ?: 0
+    if (data.hours.size == 24 && maxHour > 0) {
+        val peak = data.hours.indexOf(maxHour)
+        c.drawText(L.t("幾點在聊", "Hours you chat"), pad, 806f, text(32f, soft))
+        c.drawText(L.t("最熱絡 $peak:00", "Peak $peak:00"), w - pad, 806f, text(32f, white, bold = true).apply { textAlign = Paint.Align.RIGHT })
+        val step = (w - pad * 2) / 24f
+        data.hours.forEachIndexed { hr, v ->
+            val barH = (v * 106f / maxHour).coerceAtLeast(6f)
+            fill.color = if (hr == peak) POSTER_BLUE else 0xFF5B6B83.toInt()
+            c.drawRoundRect(RectF(pad + hr * step + 5f, 936f - barH, pad + (hr + 1) * step - 5f, 936f), 6f, 6f, fill)
         }
-        val pp = text(38f, ink, bold = true).apply { textAlign = Paint.Align.RIGHT }
-        c.drawText("${r.percent}%", w - pad, y + 13f, pp)
+        val tick = text(24f, 0x99FFFFFF.toInt()).apply { textAlign = Paint.Align.CENTER }
+        listOf(0, 6, 12, 18, 23).forEach { c.drawText("$it", pad + (it + 0.5f) * step, 968f, tick) }
+    }
+
+    // 重點數字：最多兩列三欄
+    val cols = if (data.stats.size == 4) 2 else 3
+    val cell = (w - pad * 2) / cols
+    data.stats.take(6).forEachIndexed { i, st ->
+        val x = pad + (i % cols) * cell
+        val y = 1042f + (i / cols) * 102f
+        val vp = text(46f, white, bold = true)
+        c.drawText(fitted(st.value, vp, cell - 24f, 28f), x, y, vp)
+        val lp = text(26f, soft)
+        c.drawText(fitted(st.label, lp, cell - 24f, 20f), x, y + 36f, lp)
     }
 
     // 署名：記號比例同 BrandMark，顏色固定
-    fill.color = track
-    c.drawRect(pad, 1186f, w - pad, 1188f, fill)
-    val m = 76f
-    val my = 1222f
-    fill.color = 0xFF0F172A.toInt()
+    val m = 64f
+    val my = 1242f
+    fill.color = 0xFF1E293B.toInt()
     c.drawRoundRect(RectF(pad, my, pad + m, my + m), m * 0.26f, m * 0.26f, fill)
-    listOf(Triple(0.278f, 0.083f, 0x8CFFFFFF.toInt()), Triple(0.444f, 0.120f, 0xD9FFFFFF.toInt()), Triple(0.648f, 0.167f, 0xFF3B82F6.toInt()))
+    listOf(Triple(0.278f, 0.083f, 0x8CFFFFFF.toInt()), Triple(0.444f, 0.120f, 0xD9FFFFFF.toInt()), Triple(0.648f, 0.167f, POSTER_BLUE))
         .forEach { (cx, rr, col) ->
             fill.color = col
             c.drawCircle(pad + m * cx, my + m / 2, m * rr, fill)
         }
-    c.drawText("RelateStats", pad + m + 24f, my + 33f, text(36f, ink, bold = true))
-    c.drawText(L.t("Android 限定．Google Play 免費下載", "Android only · Free on Google Play"), pad + m + 24f, my + 74f, text(28f, soft))
+    c.drawText("RelateStats", pad + m + 20f, my + 28f, text(32f, white, bold = true))
+    c.drawText(L.t("Android 限定．Google Play 免費下載", "Android only · Free on Google Play"), pad + m + 20f, my + 61f, text(25f, soft))
     return bmp
+}
+
+/**
+ * 概況頁上的分享入口：左邊一句結果加按鈕，右邊是成品縮圖。
+ *
+ * ⚠️ 不要改回標籤分佈底下的一行小字 —— 實機上看起來像註解，沒有人會發現（2026-12-29）。
+ */
+@Composable
+fun ShareEntryCard(data: ShareCardData) {
+    var open by remember { mutableStateOf(false) }
+    val thumb by produceState<Bitmap?>(null, data, L.isEn) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val full = renderShareCard(data)
+                Bitmap.createScaledBitmap(full, 432, 540, true).also { if (it !== full) full.recycle() }
+            }.getOrNull()
+        }
+    }
+    Panel {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("${data.hero.percent}%", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, color = Color(data.hero.color))
+                Text(
+                    L.t("的訊息來自${data.hero.label}", "of messages are from ${data.hero.label}"),
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = { open = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.BrandPrimary),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(L.t("做成分享圖", "Make a share image"), fontSize = T.Body, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            // 縮圖還沒畫好時先占位，卡片才不會跳高
+            Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).width(104.dp).height(130.dp)) {
+                thumb?.let {
+                    Image(
+                        bitmap = it.asImageBitmap(),
+                        contentDescription = L.t("分享圖預覽", "Share image preview"),
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize().rotate(4f).clip(RoundedCornerShape(8.dp)).clickable { open = true }
+                    )
+                }
+            }
+        }
+    }
+    if (open) ShareCardDialog(data) { open = false }
 }
 
 private fun shareCardIntent(context: Context, bmp: Bitmap): Intent? = runCatching {
@@ -219,12 +418,13 @@ fun ShareCardDialog(data: ShareCardData, onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(D.Radius))
             )
             Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                L.t("圖上只有關係和比例，沒有任何人的名字。自己取的標籤會照樣顯示，分享前看一下。",
-                    "The image shows only relationships and percentages, never a contact's name. Tags you named yourself appear as written, so check before sharing."),
-                fontSize = T.Label, color = AppColors.TextSecondary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            if (data.hasCustomTag) {
+                Text(
+                    L.t("自己取的標籤會照樣顯示，分享前看一下。", "Tags you named yourself appear as written, so check before sharing."),
+                    fontSize = T.Label, color = AppColors.TextSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDismiss) { Text(L.t("取消", "Cancel"), color = AppColors.TextSecondary) }
                 Spacer(modifier = Modifier.width(8.dp))
