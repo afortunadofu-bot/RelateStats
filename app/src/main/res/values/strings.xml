@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">RelateStats</string>
     <!-- ⚠️ 會顯示在系統無障礙設定頁，審核也會看。內容要跟 App 內揭露、隱私權政策一致。 -->
-    <string name="accessibility_desc">RelateStats 不是身障輔助工具。開啟後，當你使用 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時，會擷取畫面頂端的聊天室名稱，用來計算你在每個聊天室停留多久。不保存訊息內容，不會操作手機或代替你點擊、輸入。資料只存在這支手機，App 沒有網路權限，無法上傳。</string>
+    <string name="accessibility_desc">RelateStats 不是身障輔助工具。開啟後，當你使用 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時，會收集聊天室名稱與開始、結束的時間，用來計算你在每個聊天室停留多久，沒有打開 RelateStats 時也會記錄。為了找出名稱會檢查畫面上的文字，其他文字不會存下來。不保存訊息內容，不會操作手機或代替你點擊、輸入。資料只存在這支手機，App 沒有網路權限，無法上傳。</string>
 
     <!--
       %s 這兩個是**系統設定頁**上顯示的服務名稱（無障礙清單、通知存取清單）。

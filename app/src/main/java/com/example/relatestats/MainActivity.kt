@@ -2222,6 +2222,17 @@ object DataRepository {
         prefs?.edit()?.remove("perm_decline_$kind")?.apply()
     }
 
+    /**
+     * 無障礙服務的說明頁已經給使用者看過、而且他按了同意或不同意。
+     * ⚠️ 按返回鍵離開不算回答，不要在那裡設成 true。
+     */
+    val accessAsked = MutableStateFlow(false)
+
+    fun markAccessAsked() {
+        accessAsked.value = true
+        prefs?.edit()?.putBoolean("access_asked", true)?.apply()
+    }
+
     /** 「先不用」：直接記成兩次拒絕，提醒立刻收成一行小字，不必按第二次。 */
     fun snoozePermissions(kinds: List<String>) {
         kinds.forEach { k -> while ((permDeclines.value[k] ?: 0) < 2) notePermissionDeclined(k) }
@@ -2236,6 +2247,8 @@ object DataRepository {
     private fun loadPermDeclines() {
         val p = prefs ?: return
         permDeclines.value = listOf("notif", "access", "usage").associateWith { p.getInt("perm_decline_$it", 0) }
+        // 以前就在說明視窗按過「不同意」的人也算問過了，更新後不要再跳出來
+        accessAsked.value = p.getBoolean("access_asked", false) || (permDeclines.value["access"] ?: 0) > 0
         // 這個旗標是 1.1.17 才有的；舊版使用者看有沒有停留時間的紀錄就知道開過沒有
         if (p.getBoolean("access_ever_on", false) || _interactions.value.any { !it.isCall && it.durationSeconds > 0 }) markAccessEverOn()
     }
@@ -6713,7 +6726,7 @@ fun RelateStatsApp(viewModel: RelateViewModel = viewModel()) {
     if (isFirstLaunch) {
         OnboardingScreen(onFinish = { viewModel.completeOnboarding() })
     } else {
-        MainAppContent(viewModel)
+        AccessDisclosureGate { MainAppContent(viewModel) }
     }
 }
 
@@ -7595,7 +7608,7 @@ fun ConfirmDialog(
  * 服務關閉警示，兼第一次使用的開權限引導。
  *
  * ⚠️ 一次只問一項。一口氣列三項權限、三顆按鈕，第一次打開的人多半直接離開。
- *    順序：通知存取（只開這項就有訊息數與排行）→ 有紀錄之後才問無障礙 → 最後才是使用紀錄。
+ *    順序：通知存取（只開這項就有訊息數與排行）→ 無障礙 → 最後才是使用紀錄。
  * ⚠️ 「本來有開、後來被關掉」要走下面的警示卡，不要跟「還沒開過」混在一起。
  * ⚠️ 每次重新安裝 App，Android 都會自動停用無障礙服務與通知存取權限，
  * 這是系統行為不是 bug。沒有明顯提示的話，使用者會誤以為是統計壞掉。
@@ -7632,11 +7645,12 @@ fun ServiceAlertBanner() {
     val accessEverOn by DataRepository.accessEverOn.collectAsState()
     // 已經有紀錄卻沒有通知存取 ＝ 本來開著
     val lost = missing.filter { (it[0] == "notif" && records.isNotEmpty()) || (it[0] == "access" && accessEverOn) }
-    // 還沒開過的，挑下一個該問的。通知存取沒開之前不問別的；開了但還沒有紀錄時先不打擾。
+    // 還沒開過的，挑下一個該問的。通知存取沒開之前不問別的。
+    // ⚠️ 不要再加「有紀錄之後才問」：審查用的手機沒有聊天紀錄，走一般流程就看不到
+    //    無障礙服務的說明，1.1.18（128）就是這樣被退件的。
     val next = when {
         lost.isNotEmpty() -> null
         !notifOn -> "notif"
-        records.isEmpty() -> return
         else -> missing.map { it[0] }.firstOrNull { (declines[it] ?: 0) < 2 }
     }
 
@@ -13818,7 +13832,7 @@ val USER_GUIDE = listOf(
             "三項權限都在系統設定裡，路徑各家機型不太一樣。點「設定 → 服務」裡任何一項，App 會先列出該按哪些按鈕，再帶你過去；跳過去的同時也會用提示訊息再講一次要找哪一個項目。",
             "無障礙服務最容易卡住：進到系統的無障礙頁（三星叫「協助工具」）之後，要先點「已安裝的應用程式」（有些機型叫「已下載的應用程式」或「已安裝的服務」）才看得到「RelateStats 停留時間監測」。",
             "通知存取與無障礙服務是 Android 的特殊權限，規定只能在系統設定裡親手打開，App 沒辦法用彈窗代替。App 能做的是把你送到正確那一頁並說明要按什麼。",
-            "只開「通知存取」就能開始用，訊息數、排行和聊天時段都會記錄。有了紀錄之後，首頁才會問你要不要再開另外兩項；按「先不用」，提醒就會收成一行小字。",
+            "只開「通知存取」就能開始用，訊息數、排行和聊天時段都會記錄。無障礙服務會在第一次開 App 時先說明收集什麼、用在哪裡，由你按「同意」或「不同意」；不同意也能照常使用。其餘的首頁會一項一項問，按「先不用」就會收成一行小字。",
             "三項都不開 App 也能用，只是沒有新資料進來；已經記下來的統計、備份與還原都照常。"
         )
     ),
@@ -15875,7 +15889,8 @@ const val UPDATE_STALE_DAYS = 30
 val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
         "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去。有四種模板，比例和內容都可以自己選。",
-        "深色模式下，按鈕上的字看得更清楚了。"
+        "深色模式下，按鈕上的字看得更清楚了。",
+        "第一次開啟時會用一整頁說明無障礙服務收集什麼、用在哪裡，再由你決定要不要開。"
     ),
     "1.1.17" to listOf(
         "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
@@ -16059,7 +16074,8 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
 val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
         "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture. Pick from four templates and choose the size and what to include.",
-        "Button text is easier to read in dark mode."
+        "Button text is easier to read in dark mode.",
+        "The first time you open the app, a full page explains what the Accessibility service collects and why, and you decide whether to turn it on."
     ),
     "1.1.17" to listOf(
         "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",
@@ -16455,18 +16471,22 @@ fun openPermissionSettings(context: Context, kind: String) {
  */
 @Composable
 fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () -> Unit) {
+    // 無障礙服務有自己的整頁說明，跟第一次開 App 看到的是同一頁
+    if (kind == "access") {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            AccessDisclosureScreen(
+                onAgree = { DataRepository.markAccessAsked(); onAgree() },
+                onDecline = { DataRepository.markAccessAsked(); DataRepository.notePermissionDeclined("access"); onDismiss() }
+            )
+        }
+        return
+    }
     val (title, items) = when (kind) {
         "notif" -> L.t("通知存取", "Notification access") to listOf(
             L.t("會讀取", "Reads") to L.t("LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 與電話 App 的通知：寄件人名稱、App 名稱、時間與訊息文字。", "Notifications from LINE, Messenger, Instagram, WhatsApp, Telegram, Threads and the phone app: sender name, app name, time and message text."),
             L.t("用來", "Used to") to L.t("計算你跟每個人的訊息數、聊天時段與常用詞。", "Count messages per person, when you chat, and common words."),
             L.t("訊息文字", "Message text") to L.t("只拆成詞並累計次數，不保存訊息原文。", "Only split into words and counted. The original message is never stored."),
             L.t("其他 App", "Other apps") to L.t("的通知會直接略過，不記錄。", "Their notifications are skipped and never recorded.")
-        )
-        "access" -> L.t("無障礙服務", "Accessibility service") to listOf(
-            L.t("會讀取", "Reads") to L.t("你開著 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時，畫面頂端的聊天室名稱。", "The chat title at the top of the screen while you use LINE, Messenger, Instagram, WhatsApp, Telegram, Threads or the phone app."),
-            L.t("用來", "Used to") to L.t("計算你在每個聊天室停留多久。", "Measure how long you spend in each chat."),
-            L.t("不會", "Never") to L.t("保存訊息內容，也不會操作手機、代替你點擊或輸入。在其他 App 裡不運作。", "Stores message content, operates your phone, or taps and types for you. It does nothing in other apps."),
-            L.t("說明", "Note") to L.t("本 App 不是身障輔助工具，只借用無障礙服務辨識你正在看哪個聊天室。", "This app is not an accessibility aid. It only uses the service to tell which chat you are looking at.")
         )
         else -> L.t("使用紀錄存取", "Usage access") to listOf(
             L.t("會讀取", "Reads") to L.t("各 App 在前景使用的時間長度。", "How long each app is used in the foreground."),
@@ -16488,14 +16508,6 @@ fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () 
             L.t("把開關打開。", "Turn the switch on."),
             L.t("系統跳出確認視窗時按「允許」。", "When the system asks you to confirm, tap \"Allow\"."),
             L.t("按返回鍵回到 RelateStats 就完成了。", "Go back to RelateStats and you're done.")
-        )
-        "access" -> listOf(
-            L.t("按下面的「同意並前往設定」，會跳到系統的「無障礙」頁（三星機型叫「協助工具」）。", "Tap \"Agree and open settings\" below to open the system Accessibility page."),
-            L.t("往下滑，點「已安裝的應用程式」（有些機型叫「已下載的應用程式」或「已安裝的服務」）。", "Scroll down and tap \"Installed apps\" (called \"Downloaded apps\" or \"Installed services\" on some phones)."),
-            L.t("在清單裡找到「RelateStats 停留時間監測」，點進去。若清單裡出現兩個，要開的是名稱後面「沒有」（開發版）三個字的那一個。", "Find \"RelateStats chat-time monitor\" and open it. If there are two, choose the one without \"(Dev)\" after its name."),
-            L.t("把最上面那個開關打開。", "Turn on the switch at the top."),
-            L.t("系統會跳出一個警告視窗，按「允許」或「確定」。", "The system shows a warning. Tap \"Allow\" or \"OK\"."),
-            L.t("按返回鍵回到 RelateStats，「設定 → 服務」那一列會變成已開啟。", "Go back to RelateStats. The row under Settings → Services will show it as on.")
         )
         else -> listOf(
             L.t("按下面的「同意並前往設定」，會跳到系統的「使用資訊存取權」清單。", "Tap \"Agree and open settings\" below to open the system Usage access list."),
@@ -16568,6 +16580,101 @@ fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () 
             }
         }
     )
+}
+
+/**
+ * 第一次進主畫面之前，先給看無障礙服務的說明頁。
+ *
+ * ⚠️ Google Play 規定這份說明要在**一般使用流程**裡出現，不能要使用者自己去選單或設定裡找。
+ *    1.1.17 改成「有紀錄之後才問」，審查人員的手機沒有紀錄，1.1.18（128）因此被退件。
+ *    不要再把它往後藏，也不要跟其他權限的說明併在一起。
+ * ⚠️ 已經開著、開過、或回答過的人不會再看到。
+ */
+@Composable
+fun AccessDisclosureGate(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val asked by DataRepository.accessAsked.collectAsState()
+    val everOn by DataRepository.accessEverOn.collectAsState()
+    // 按返回鍵只是這次先離開，不算同意也不算拒絕，下次開 App 會再問
+    var later by rememberSaveable { mutableStateOf(false) }
+    if (asked || everOn || later || remember { isAccessibilityServiceEnabled(context, ChatTrackerService::class.java) }) {
+        content()
+        return
+    }
+    BackHandler { later = true }
+    AccessDisclosureScreen(
+        onAgree = { DataRepository.markAccessAsked(); openPermissionSettings(context, "access") },
+        onDecline = { DataRepository.markAccessAsked(); DataRepository.notePermissionDeclined("access") }
+    )
+}
+
+/**
+ * 無障礙服務的明確揭露（Prominent Disclosure），整頁、只講這一項。
+ *
+ * ⚠️ 第一段用 Google 建議的句型（收集什麼、用在哪個功能、什麼情況下），
+ *    而且要直接寫出「AccessibilityService API」。
+ * ⚠️ 同意／不同意固定在底部，不用捲動就看得到。返回鍵不算同意。
+ * ⚠️ 文字要跟 strings.xml 的 accessibility_desc（中英文）、docs/privacy-policy.html、
+ *    docs/play/SUBMISSION.md 一致。改一個就要一起改。
+ */
+@Composable
+fun AccessDisclosureScreen(onAgree: () -> Unit, onDecline: () -> Unit) {
+    val rows = listOf(
+        L.t("收集什麼", "What it collects") to L.t("聊天室名稱、是哪個 App、開始和結束的時間。為了找出名稱會檢查畫面上的文字，其他文字不會存下來。", "The chat name, which app it is in, and when you opened and left it. To find the name it checks the text on screen; nothing else is saved."),
+        L.t("什麼時候", "When") to L.t("你使用 LINE、Messenger、Instagram、WhatsApp、Telegram、Threads 或電話 App 時。就算沒有打開 RelateStats 也會記錄。", "While you use LINE, Messenger, Instagram, WhatsApp, Telegram, Threads or the phone app, even when RelateStats is not open."),
+        L.t("不會做的事", "What it never does") to L.t("不會保存訊息內容，也不會代替你點擊、輸入或更改設定。", "It never saves message content, and never taps, types or changes settings for you."),
+        L.t("會給誰看", "Who can see it") to L.t("只有你。資料存在這支手機，App 沒有網路權限，不會分享給開發者或其他人。會離開手機的只有備份，而且是存到你自己的 Google 帳號。", "Only you. The data stays on this phone. The app has no internet permission and shares nothing with the developer or anyone else. Only backups leave the phone, and they go to your own Google account.")
+    )
+    val steps = listOf(
+        L.t("按「同意並前往設定」", "Tap \"Agree and open settings\""),
+        L.t("點「已安裝的應用程式」（或「已下載的應用程式」）", "Open \"Installed apps\" (or \"Downloaded apps\")"),
+        L.t("點「RelateStats 停留時間監測」，打開開關，再按「允許」", "Open \"RelateStats chat-time monitor\", turn it on, then tap \"Allow\"")
+    )
+    Column(modifier = Modifier.fillMaxSize().background(AppColors.Background).systemBarsPadding()) {
+        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp)) {
+            BrandMark(markSize = 34.dp)
+            Text(L.t("要開啟「無障礙服務」嗎？", "Turn on the Accessibility service?"),
+                fontSize = 22.sp, fontWeight = FontWeight.Black, color = AppColors.TextPrimary, lineHeight = 30.sp,
+                modifier = Modifier.padding(top = 14.dp))
+            Text(L.t("RelateStats 會透過 AccessibilityService API（無障礙服務）收集你打開的聊天室名稱和時間，用來計算你在每個聊天室停留多久。",
+                "RelateStats uses the AccessibilityService API to collect the name of the chat you have open and the time, so it can measure how long you spend in each chat."),
+                fontSize = 15.sp, color = AppColors.TextPrimary, lineHeight = 23.sp, modifier = Modifier.padding(top = 10.dp, bottom = 16.dp))
+            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(D.Radius)).background(AppColors.Surface)
+                .border(1.dp, AppColors.BorderLight, RoundedCornerShape(D.Radius)).padding(horizontal = 14.dp, vertical = 4.dp)) {
+                rows.forEachIndexed { i, (k, v) ->
+                    if (i > 0) HorizontalDivider(color = AppColors.BorderLight)
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Text(k, fontSize = T.Label, fontWeight = FontWeight.Black, color = AppColors.ActiveBlue)
+                        Text(v, fontSize = T.Body, color = AppColors.TextPrimary, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+            }
+            Text(L.t("本 App 不是身障輔助工具。不開也能用，只是沒有停留時間；之後可以到「設定 → 服務」再開或關掉。",
+                "This app is not an accessibility aid. It works without this, just with no time spent in chats. You can turn it on or off later under Settings → Services."),
+                fontSize = T.Label, color = AppColors.TextSecondary, lineHeight = 18.sp, modifier = Modifier.padding(top = 12.dp))
+            Text(L.t("怎麼開", "How to turn it on"), fontSize = T.Label, fontWeight = FontWeight.Black, color = AppColors.TextPrimary,
+                modifier = Modifier.padding(top = 16.dp, bottom = 2.dp))
+            steps.forEachIndexed { i, step ->
+                Row(modifier = Modifier.padding(top = 4.dp)) {
+                    Text("${i + 1}.", fontSize = T.Label, fontWeight = FontWeight.Black, color = AppColors.ActiveBlue, modifier = Modifier.width(18.dp))
+                    Text(step, fontSize = T.Label, color = AppColors.TextSecondary, lineHeight = 18.sp, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        HorizontalDivider(color = AppColors.BorderLight)
+        Row(modifier = Modifier.fillMaxWidth().background(AppColors.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = onDecline, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, AppColors.BorderStrong)) {
+                Text(L.t("不同意", "Decline"), color = AppColors.TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+            Button(onClick = onAgree, modifier = Modifier.weight(1.7f).heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.ActiveBlue)) {
+                Text(L.t("同意並前往設定", "Agree and open settings"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    }
 }
 
 /**

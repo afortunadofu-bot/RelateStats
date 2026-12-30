@@ -86,6 +86,32 @@ class UiShot {
         click(root, "Make a share image"); spin(2500); dialogShot("8_dialog_en")
     }
 
+    /** 乾淨安裝：介紹頁 → 無障礙說明頁 → 首頁。審查人員看到的就是這條路 */
+    private fun firstRun(lang: String, theme: String) {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        DataRepository.init(app); DataRepository.splashDone.value = true
+        // DataRepository 是單例，上一個測試的狀態會留著，要自己還原成乾淨安裝
+        DataRepository.isFirstLaunch.value = true; DataRepository.accessAsked.value = false
+        DataRepository.accessEverOn.value = false; DataRepository.permDeclines.value = emptyMap()
+        DataRepository.setThemeMode(theme); DataRepository.setLanguage(lang)
+        val root = Robolectric.buildActivity(MainActivity::class.java).setup().get().window.decorView
+        val spin = { ms: Int -> repeat(ms / 500) { idle(500); shot(root) } }
+        val tag = "ax_${lang}_$theme"
+        spin(1500); save(shot(root), "${tag}_1")
+        click(root, if (lang == "zh") "跳過" else "Skip"); spin(1500); save(shot(root), "${tag}_2")
+        println("AX $tag " + texts(root).map { it.second }.filter { it != "/" })
+        click(root, if (lang == "zh") "不同意" else "Decline"); spin(1500); save(shot(root), "${tag}_3")
+        println("AX $tag asked=${DataRepository.accessAsked.value} declines=${DataRepository.permDeclines.value}")
+        click(root, if (lang == "zh") "設定" else "Settings"); spin(1500)
+        click(root, if (lang == "zh") "無障礙服務" else "Accessibility service"); spin(1500)
+        ShadowDialog.getLatestDialog()?.window?.decorView?.let { d -> println("AXDLG " + texts(d).map { it.second }.take(4)); save(shot(d), "${tag}_4")
+            click(d, if (lang == "zh") "同意並前往設定" else "Agree and open settings"); spin(1000) }
+        println("AX $tag started=" + shadowOf(app).nextStartedActivity)
+    }
+    @Test fun axZh() = firstRun("zh", "light")
+    @Test fun axEn() = firstRun("en", "dark")
+
     /** 只畫成品圖，不開 App，改版面時用這個比較快 */
     @Test fun templates() {
         fun sample(custom: Boolean): ShareCardData {

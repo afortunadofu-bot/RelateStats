@@ -8,7 +8,7 @@
   ⚠️ App 名稱不翻：RelateStats 是產品名。
 -->
 <resources>
-    <string name="accessibility_desc">RelateStats is not an accessibility aid. When enabled, it reads the chat title shown at the top of the screen while you use LINE, Messenger, Instagram, WhatsApp, Telegram, Threads or the phone app, in order to measure how long you spend in each conversation. It does not store message content, and it never taps, types or acts on your behalf. The data stays on this phone; the app has no internet permission and cannot upload anything.</string>
+    <string name="accessibility_desc">RelateStats is not an accessibility aid. When enabled, it collects the chat name and the start and end time while you use LINE, Messenger, Instagram, WhatsApp, Telegram, Threads or the phone app, even when RelateStats is not open, in order to measure how long you spend in each chat. To find the name it checks the text on screen; nothing else is saved. It does not store message content, and it never taps, types or acts on your behalf. The data stays on this phone; the app has no internet permission and cannot upload anything.</string>
     <string name="notif_service_label">RelateStats notification listener</string>
     <string name="accessibility_service_label">RelateStats chat-time monitor</string>
 </resources>
