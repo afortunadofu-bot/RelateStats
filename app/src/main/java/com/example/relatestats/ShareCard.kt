@@ -307,7 +307,7 @@ fun ShareEntryCard(data: ShareCardData) {
                 ) {
                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(L.t("做成分享圖", "Make a share image"), fontSize = T.Body, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(L.t("做成分享圖", "Make a share image"), fontSize = T.Body, fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(modifier = Modifier.width(12.dp))

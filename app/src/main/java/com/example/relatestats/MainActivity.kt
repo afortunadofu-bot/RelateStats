@@ -3323,8 +3323,56 @@ object DataRepository {
         prefs?.edit()?.apply { if (v == null) remove("cloud_backup_account") else putString("cloud_backup_account", v) }?.apply()
     }
 
+    /** 連續幾次沒寫成功。成功一次就歸零 */
+    val cloudBackupFails = MutableStateFlow(0)
+    /** 這一串失敗從什麼時候開始 */
+    private var cloudBackupFailSince = 0L
+    /** 最近一次失敗的原因：1 找不到檔案、2 沒有權限、3 其他 */
+    @Volatile
+    var cloudBackupFailKind = 0
+        private set
+
+    private fun noteCloudBackup(ok: Boolean) {
+        if (ok) { cloudBackupFails.value = 0; cloudBackupFailSince = 0L; cloudBackupFailKind = 0 }
+        else {
+            if (cloudBackupFails.value == 0) cloudBackupFailSince = System.currentTimeMillis()
+            cloudBackupFails.value += 1
+        }
+        prefs?.edit()?.putInt("cloud_backup_fails", cloudBackupFails.value)?.putLong("cloud_backup_fail_since", cloudBackupFailSince)
+            ?.apply { if (ok) remove("cloud_backup_fail_notified") }?.apply()
+    }
+
+    /**
+     * 備份從哪一天開始沒有成功；正常的話回 null。
+     * ⚠️ 除了「最近一次寫入失敗」，太久沒有成功也算：鬧鐘沒響、或舊版沒記下失敗的人也要看得到。
+     *    以前寫入失敗時什麼都不顯示，有使用者將近四週沒備份到都不知道。
+     */
+    fun cloudBackupProblemSince(now: Long = System.currentTimeMillis()): Long? {
+        if (cloudBackupUri.value == null) return null
+        val days = cloudBackupInterval.value
+        val due = if (days > 0 && cloudBackupLast.value > 0) cloudBackupLast.value + days * 86_400_000L else Long.MAX_VALUE
+        val failing = cloudBackupFails.value > 0
+        if (!failing && (due == Long.MAX_VALUE || now < due + 2 * 86_400_000L)) return null
+        return minOf(due, if (failing && cloudBackupFailSince > 0) cloudBackupFailSince else now)
+    }
+
+    /** 要不要發「雲端備份停了」：連續兩次失敗才發，之後最多每週一次。會順便記下這次的時間 */
+    fun takeCloudBackupAlert(now: Long = System.currentTimeMillis()): Boolean {
+        if (cloudBackupUri.value == null || cloudBackupInterval.value <= 0 || cloudBackupFails.value < 2) return false
+        val p = prefs ?: return false
+        // 容許 3 小時誤差，理由同 cloudBackupIfDue
+        if (now - p.getLong("cloud_backup_fail_notified", 0L) < 7 * 86_400_000L - 3 * 3_600_000L) return false
+        p.edit().putLong("cloud_backup_fail_notified", now).apply()
+        return true
+    }
+
+    /** 點了「雲端備份停了」的通知，要直接打開備份頁 */
+    val pendingBackup = MutableStateFlow(false)
+
     private fun loadCloudBackupState() {
         val p = prefs ?: return
+        cloudBackupFails.value = p.getInt("cloud_backup_fails", 0)
+        cloudBackupFailSince = p.getLong("cloud_backup_fail_since", 0L)
         cloudBackupUri.value = p.getString("cloud_backup_uri", null)
         cloudBackupLast.value = p.getLong("cloud_backup_last", 0L)
         cloudBackupInterval.value = p.getInt("cloud_backup_interval", 1)
@@ -3408,6 +3456,7 @@ object DataRepository {
         prefs?.edit()?.putString("cloud_backup_uri", uri.toString())?.putString("cloud_backup_label", label)
             ?.apply { if (account == null) remove("cloud_backup_account") else putString("cloud_backup_account", account) }
             ?.apply()
+        noteCloudBackup(true)
         return 0
     }
 
@@ -3419,24 +3468,47 @@ object DataRepository {
         cloudBackupLocation.value = null
         cloudBackupAccount.value = null
         prefs?.edit()?.remove("cloud_backup_uri")?.remove("cloud_backup_label")?.remove("cloud_backup_account")?.apply()
+        noteCloudBackup(true)
     }
 
     /** 覆寫已綁定的雲端備份檔。沒綁定或寫入失敗（檔案被移動、刪除）回 false。 */
     fun writeCloudBackup(context: Context): Boolean {
         val u = cloudBackupUri.value ?: return false
-        return writeBackupTo(context.applicationContext, Uri.parse(u))
+        val ctx = context.applicationContext
+        val uri = Uri.parse(u)
+        val ok = writeBackupTo(ctx, uri)
+        if (!ok) {
+            // 系統裡已經沒有這個檔案的長期寫入權限 → 一定是權限問題，不用猜
+            val allowed = runCatching {
+                ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+            }.getOrDefault(true)
+            if (!allowed) cloudBackupFailKind = 2
+        }
+        noteCloudBackup(ok)
+        return ok
+    }
+
+    /** 這次備份為什麼沒成功，給人看的 */
+    fun cloudBackupFailText(): String = when (cloudBackupFailKind) {
+        1 -> L.t("找不到備份檔，可能被刪除或移走了。請按「更換位置」重新選一次。", "The backup file can't be found. It may have been deleted or moved. Tap Change location to choose it again.")
+        2 -> L.t("沒有權限寫入備份檔。請按「更換位置」重新選一次。", "RelateStats no longer has permission to write to the backup file. Tap Change location to choose it again.")
+        else -> L.t("這次沒有備份成功。請確認雲端硬碟 App 能正常打開，再試一次。", "This backup didn't go through. Check that the Drive app opens normally, then try again.")
     }
 
     private fun writeBackupTo(ctx: Context, uri: Uri): Boolean {
+        cloudBackupFailKind = 3
         val payload = runCatching { exportBackupString().toByteArray() }.getOrNull() ?: return false
         // ⚠️ 先用 "wt"（先清空再寫）。部分文件提供者不認 "wt"，才退回 "w"。
         //    "w" 在某些提供者不會截斷，新檔比舊檔短時尾巴會殘留舊內容，所以只當備援。
         val ok = listOf("wt", "w").any { mode ->
             runCatching {
                 ctx.contentResolver.openOutputStream(uri, mode)?.use { it.write(payload); it.flush() } != null
+            }.onFailure { e ->
+                cloudBackupFailKind = when (e) { is java.io.FileNotFoundException -> 1; is SecurityException -> 2; else -> 3 }
             }.getOrDefault(false)
         }
         if (ok) {
+            cloudBackupFailKind = 0
             val now = System.currentTimeMillis()
             cloudBackupLast.value = now
             prefs?.edit()?.putLong("cloud_backup_last", now)?.apply()
@@ -3560,7 +3632,7 @@ object DailyRecap {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERT, L.t("服務提醒", "Service alerts"), NotificationManager.IMPORTANCE_HIGH)
-                .apply { description = L.t("偵測服務被系統關掉時通知你", "Tells you when the system switches the service off") }
+                .apply { description = L.t("偵測服務被系統關掉、或雲端備份停了的時候通知你", "Tells you when the system switches the service off or cloud backup stops") }
         )
         // ⚠️ 用 LOW：這是「有空再處理」的事，不該有聲音、不該蓋在別人的通知上面。
         //    獨立頻道也讓使用者可以只關掉這一種，不必連每日回顧一起關。
@@ -3739,6 +3811,33 @@ object DailyRecap {
 
     const val EXTRA_OPEN_RECAP = "open_recap"
     const val EXTRA_OPEN_CLASSIFY = "open_classify"
+    const val EXTRA_OPEN_BACKUP = "open_backup"
+
+    /** 雲端備份連續失敗。發不發由 takeCloudBackupAlert 決定；恢復正常就把通知收掉 */
+    fun notifyBackupStopped(ctx: Context) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (DataRepository.cloudBackupFails.value == 0) { runCatching { nm.cancel(9004) }; return }
+        if (!DataRepository.takeCloudBackupAlert()) return
+        ensureChannels(ctx)
+        val open = PendingIntent.getActivity(
+            ctx, 3,
+            Intent(ctx, MainActivity::class.java).putExtra(EXTRA_OPEN_BACKUP, true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val last = DataRepository.cloudBackupLast.value
+        val day = SimpleDateFormat("M/d", Locale.TAIWAN).format(Date(last))
+        val text = if (last > 0) L.t("上次成功是 $day，點這裡重新設定", "Last successful backup: $day. Tap to set it up again")
+            else L.t("點這裡重新設定", "Tap to set it up again")
+        val n = Notification.Builder(ctx, CHANNEL_ALERT)
+            .setSmallIcon(R.drawable.ic_stat_relate)
+            .setContentTitle(L.t("雲端備份停了", "Cloud backup has stopped"))
+            .setContentText(text)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(9004, n) }
+    }
 
     /**
      * 「還沒分類的人太多了」的提醒。
@@ -3839,7 +3938,7 @@ class RecapReceiver : BroadcastReceiver() {
         if (DataRepository.cloudBackupUri.value != null) {
             val pr = goAsync()
             Thread {
-                runCatching { DataRepository.cloudBackupIfDue(context) }
+                runCatching { DataRepository.cloudBackupIfDue(context); DailyRecap.notifyBackupStopped(context) }
                 pr.finish()
             }.start()
         }
@@ -6164,6 +6263,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(DailyRecap.EXTRA_OPEN_RECAP, false)) {
             DataRepository.pendingRecap.value = true
         }
+        if (intent.getBooleanExtra(DailyRecap.EXTRA_OPEN_BACKUP, false)) DataRepository.pendingBackup.value = true
         if (intent.getBooleanExtra(DailyRecap.EXTRA_OPEN_CLASSIFY, false)) {
             DataRepository.pendingClassify.value = true
         }
@@ -6232,6 +6332,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(DailyRecap.EXTRA_OPEN_RECAP, false) == true) {
             DataRepository.pendingRecap.value = true
         }
+        if (intent?.getBooleanExtra(DailyRecap.EXTRA_OPEN_BACKUP, false) == true) DataRepository.pendingBackup.value = true
         if (intent?.getBooleanExtra(DailyRecap.EXTRA_OPEN_CLASSIFY, false) == true) {
             DataRepository.pendingClassify.value = true
         }
@@ -6982,6 +7083,8 @@ fun MainAppContent(viewModel: RelateViewModel) {
     // 分類流程住在概況頁；從通知進來時先把分頁切過去，否則旗標沒人接
     val pendingClassify by viewModel.pendingClassify.collectAsState()
     LaunchedEffect(pendingClassify) { if (pendingClassify) setActiveTab("overview") }
+    val pendingBackup by DataRepository.pendingBackup.collectAsState()
+    LaunchedEffect(pendingBackup) { if (pendingBackup) setActiveTab("settings") }
     var recapDay by rememberSaveable { mutableStateOf<Long?>(null) }
     LaunchedEffect(pendingRecap) {
         if (pendingRecap) {
@@ -8198,16 +8301,36 @@ fun fitInHoleSp(text: String, fontScale: Float, maxSp: Float, usableDp: Float = 
     return (usableDp / units / fontScale.coerceAtLeast(1f)).coerceIn(8f, maxSp)
 }
 
-/** 區塊標題列：左標題、右可放切換器或說明 */
+/**
+ * 單行文字，放不下就縮小字級，不切掉也不加「…」。
+ * ⚠️ 給數字和短按鈕用：「22h 55m」變成「22h 5…」等於沒有寫。長句子請讓它換行，不要用這個。
+ */
+@Composable
+fun FitText(text: String, fontSize: androidx.compose.ui.unit.TextUnit, color: Color, modifier: Modifier = Modifier, fontWeight: FontWeight? = null) {
+    var scale by remember(text, LocalDensity.current.fontScale, fontSize) { mutableStateOf(1f) }
+    Text(text, fontSize = fontSize * scale, color = color, fontWeight = fontWeight, maxLines = 1, softWrap = false, modifier = modifier,
+        onTextLayout = {
+            // 一次算到位，不要一步一步縮：後面幾步不一定會再觸發
+            val need = it.getLineRight(0) - it.getLineLeft(0)
+            if (need > it.size.width + 0.5f) scale = (scale * it.size.width / need * 0.98f).coerceAtLeast(0.6f)
+        })
+}
+
+/**
+ * 區塊標題列：左標題、右可放切換器或說明。
+ * 字體放大、一排放不下時，右邊那組會換到下一行。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SectionHead(title: String, trailing: (@Composable RowScope.() -> Unit)? = null) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(title, fontSize = T.Title, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        trailing?.let { Row(verticalAlignment = Alignment.CenterVertically, content = it) }
+        Text(title, fontSize = T.Title, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp))
+        trailing?.let { Row(modifier = Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, content = it) }
     }
 }
 
@@ -8326,7 +8449,7 @@ fun DonutChart(
                     Text(centerValue, fontSize = fitInHoleSp(centerValue, fsc, 17f).sp, fontWeight = FontWeight.Black,
                         color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                     Text(centerLabel, fontSize = fitInHoleSp(centerLabel, fsc, 9f).sp,
-                        color = AppColors.TextTertiary, maxLines = 1, softWrap = false)
+                        color = AppColors.TextTertiary, maxLines = 2, textAlign = TextAlign.Center, lineHeight = 10.sp)
                 }
             }
         }
@@ -8425,7 +8548,7 @@ fun KpiTile(
         // 不指定 lineHeight：用字型自己的行高才含得下中文下緣，寫死反而會裁字。
         Text(value, fontSize = T.KpiSm, fontWeight = FontWeight.Black, color = AppColors.TextPrimary,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        Text(sub ?: "", fontSize = T.Micro, color = AppColors.TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FitText(sub ?: "", T.Micro, AppColors.TextTertiary)
     }
 }
 
@@ -8522,7 +8645,7 @@ fun StatPair(
         Text(value, fontSize = T.KpiSm, fontWeight = FontWeight.Black, color = AppColors.TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         // ⚠️ 副標一定要畫，沒有就畫空字串。這個元件都是兩兩並排，
         //    只要一格有副標、另一格沒有，兩格高度就會差一行，看起來就是跑版。
-        Text(sub ?: "", fontSize = T.Micro, color = AppColors.TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FitText(sub ?: "", T.Micro, AppColors.TextTertiary)
     }
 }
 
@@ -8620,7 +8743,8 @@ fun ContributionGrid(data: List<ContribDay>, weekStartDay: Int = Calendar.MONDAY
         //    改成自己算邊長，兩邊都用 .size(cell)。
         val allWeeks = remember(cells) { cells.chunked(7) }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val labelW = 18.dp
+            // 字是 sp、欄寬是 dp，要跟著字體大小一起放大，不然星期會被切掉
+            val labelW = (if (L.isEn) 20.dp else 18.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
             val gap = 2.dp
             // ⚠️ 格子邊長同時也是「星期」標籤那一列的高度。
             //    塞滿 17 週時每格只剩約 16dp，使用者把系統字體放大後
@@ -8985,7 +9109,7 @@ fun InsightsView(viewModel: RelateViewModel) {
                             ).forEach { (l, v, d) ->
                                 Column(modifier = Modifier.weight(1f).background(AppColors.SurfaceAlt, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 7.dp)) {
                                     Text(l, fontSize = T.Micro, color = AppColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(v, fontSize = T.KpiSm, fontWeight = FontWeight.Black, color = AppColors.TextPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    FitText(v, T.KpiSm, AppColors.TextPrimary, fontWeight = FontWeight.Black)
                                     Spacer(modifier = Modifier.height(2.dp))
                                     DeltaBadge(d)
                                 }
@@ -9495,7 +9619,7 @@ fun OverviewView(viewModel: RelateViewModel) {
                             Text(L.t("有 ${pending.size} 位還沒分類", "${pending.size} still unsorted"), fontSize = T.Body, fontWeight = FontWeight.Bold,
                                 color = AppColors.FamilyText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(L.t("分好類之後，標籤分佈才看得出你的時間花在哪種關係上", "Once they're tagged, the tag breakdown shows where your time really goes"),
-                                fontSize = T.Micro, color = AppColors.FamilyText.copy(alpha = 0.8f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                fontSize = T.Micro, color = AppColors.FamilyText.copy(alpha = 0.8f), lineHeight = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = { showQuickClassify = true },
@@ -10722,7 +10846,7 @@ fun RankRow(
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 fun LeaderboardView(viewModel: RelateViewModel) {
     val records by viewModel.interactions.collectAsState()
     val categoriesMap by viewModel.categories.collectAsState()
@@ -10835,14 +10959,14 @@ fun LeaderboardView(viewModel: RelateViewModel) {
 
         // ── 控制列：排序 + 篩選收合，只佔一行 ──
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            // 字體放大時右邊那組會換到下一行，「篩選」才不會被擠出畫面
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SegBar(
                     listOf(SortType.MESSAGES.name to L.t("訊息", "Messages"), SortType.TIME.name to L.t("時長", "Duration")),
                     sort.name
                 ) { viewModel.setSortType(SortType.valueOf(it)) }
 
-                Spacer(modifier = Modifier.weight(1f))
-
+                Row(modifier = Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(L.t("${leaderboard.size} 位", "${leaderboard.size} people"), fontSize = T.Label, color = AppColors.TextSecondary, maxLines = 1, softWrap = false)
 
                 Box(
@@ -10868,6 +10992,7 @@ fun LeaderboardView(viewModel: RelateViewModel) {
                         fontSize = T.Label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
                         color = if (activeFilterCount > 0) AppColors.OnAccent else AppColors.TextPrimary
                     )
+                }
                 }
             }
             Spacer(modifier = Modifier.height(D.Gap))
@@ -11341,7 +11466,7 @@ fun JunkReviewDialog(
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 fun ContactsCategoryView(viewModel: RelateViewModel) {
     val context = LocalContext.current
     val records by viewModel.interactions.collectAsState()
@@ -11525,13 +11650,17 @@ fun ContactsCategoryView(viewModel: RelateViewModel) {
                         onOpen = { showJunkReview = true },
                         onDismiss = { junkDismissed = true }
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // ⚠️ 這裡不能用 FlowRow：NoticeCard 的高度是先問「最少要多高」，
+                        //    FlowRow 換到第二行的那顆會整顆不見。字體放大時直接改成上下排。
+                        val actions: @Composable () -> Unit = {
                             NoticeAction(L.t("逐筆確認", "Review one by one"), AppColors.BrandPrimary, filled = true) { showJunkReview = true }
                             NoticeAction(L.t("標為系統通知", "Mark as system notice"), AppColors.TextSecondary) {
                                 viewModel.setCategories(junkContacts, ContactCategory.SYSTEM.id)
                                 Toast.makeText(context, L.t("已標為系統通知，統計不再算入", "Marked as system notices and excluded from stats"), Toast.LENGTH_SHORT).show()
                             }
                         }
+                        if (LocalDensity.current.fontScale > 1.15f) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { actions() }
+                        else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { actions() }
                         // 「直接刪除」刻意收進逐筆確認裡：刪了對方再推播就會重建，
                         // 放在最外層等於鼓勵使用者選錯的那一個。
                         Text(L.t("刪除沒有用，對方下次推播還是會重建", "Deleting won't help — the next push rebuilds it"), fontSize = T.Micro,
@@ -13445,8 +13574,7 @@ fun CallsCard(calls: CallSummary, drill: (String, (InteractionRecord) -> Boolean
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(sg.color))
                                 Spacer(modifier = Modifier.width(5.dp))
-                                Text(sg.label, fontSize = T.Micro, color = AppColors.TextSecondary,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                FitText(sg.label, T.Micro, AppColors.TextSecondary)
                             }
                             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
                                 Text(sg.n.toString(), fontSize = T.KpiSm, fontWeight = FontWeight.Black,
@@ -13944,7 +14072,7 @@ val USER_GUIDE = listOf(
             "「設定 → 清除資料」只會刪互動紀錄（訊息、停留、通話），標籤、合併的帳號、改過的名稱、常用詞都不會動。刪之前會列出清單讓你逐人取消。",
             "刪掉的紀錄會進「最近刪除」保留 7 天，可以搜尋、整批還原，或只還原其中一個人。",
             "互動紀錄只存在這支手機。到「設定 → 備份 → 備份與還原」點進去，按「☁ 綁定 Google 雲端硬碟」，在儲存位置選雲端硬碟（手機有多個 Google 帳號時，左側每一個「雲端硬碟」下面寫著帳號）。綁定後可以看到備份存在哪裡、哪個帳號（抓不到時可以按「標註帳號」自己填）、上次備份時間，按「開啟備份檔」會直接用雲端硬碟打開，並把自動備份調成每天、每 3 天、每週或不自動；隨時也可以按「立即備份」。",
-            "換機時，在新手機裝好 App 後按「從檔案還原」，到雲端硬碟選那份備份檔即可。沒綁定的話，換機前請手動「存成檔案」。",
+            "換機時，在新手機裝好 App 後按「從檔案還原」，到雲端硬碟選那份備份檔即可。沒綁定的話，換機前請手動「存成檔案」。雲端備份連續兩次沒成功會發通知，備份頁也會寫從哪一天開始；按「更換位置」重新選一次就會恢復。",
             "另外有一層你沒按過的備份：Android 系統本身會把這支 App 的設定、關係標籤、合併的帳號、永不記錄名單與常用詞，同步到你自己的 Google 帳號，換機或重裝時這些會自己回來。互動紀錄不在裡面——那要靠上面那份備份檔。不想要的話，到手機的「設定 → Google → 備份」關掉；那是系統層級的開關，會連其他 App 的備份一起關。",
             "還原會跟目前的紀錄合併：備份裡的紀錄加回來，這支手機上備份之後才記到的新紀錄也會保留，重複的只算一次。",
             "開啟通知存取、無障礙服務、使用紀錄存取之前，App 會先說明讀取哪些資料。完整內容見「設定 → 隱私權政策」。",
@@ -14079,7 +14207,7 @@ val USER_GUIDE_EN = listOf(
             "Settings → Erase data only removes records (messages, time, calls). Tags, merged accounts, renamed contacts and common words are untouched. Before anything is deleted you get a list and can untick people one by one.",
             "Deleted records go to Recently deleted for 7 days, where you can search them, restore everything, or restore just one person.",
             "Records live on this phone only. Go to Settings → Data → Backup & restore, tap ☁ Link Google Drive and choose Drive as the location (with several Google accounts on the phone, each Drive entry on the left shows its account underneath). Once linked you can see where the backup is, which account holds it (tap Set account to note it yourself if it cannot be detected), and when it last ran; Open backup file opens it in Drive, and the schedule can be daily, every 3 days, weekly or off. Back up now works at any time.",
-            "Moving to a new phone: install the app, tap Restore from file and pick that backup from Drive. If you never linked Drive, use Save to file before you switch.",
+            "Moving to a new phone: install the app, tap Restore from file and pick that backup from Drive. If you never linked Drive, use Save to file before you switch. If the cloud backup fails twice in a row you get a notification, and the backup page shows since when; tap Change location and choose it again to get it going.",
             "There is one more layer you never switched on: Android itself syncs this app's settings, relationship tags, merged accounts, never-record list and common words to your own Google account, so they come back on their own after a new phone or a reinstall. Records are not included — those travel in the backup file above. To stop it, turn off Settings → Google → Backup on your phone; it is a system-wide switch, so your other apps go with it.",
             "Restoring merges with what is already here: records from the backup come back, anything recorded on this phone since the backup is kept, and duplicates are only counted once.",
             "Before notification access, the accessibility service or usage access is turned on, the app explains what it reads. The full text is under Settings → Privacy policy.",
@@ -14740,7 +14868,12 @@ fun SettingsView(viewModel: RelateViewModel) {
     val cloudInterval by viewModel.cloudBackupInterval.collectAsState()
     val cloudLocation by viewModel.cloudBackupLocation.collectAsState()
     val cloudAccount by viewModel.cloudBackupAccount.collectAsState()
+    val cloudFails by DataRepository.cloudBackupFails.collectAsState()
+    // 備份從哪天開始沒成功；null 表示正常
+    val cloudBadSince = remember(cloudUri, cloudLast, cloudInterval, cloudFails) { DataRepository.cloudBackupProblemSince() }
     var showBackup by remember { mutableStateOf(false) }
+    val pendingBackup by DataRepository.pendingBackup.collectAsState()
+    LaunchedEffect(pendingBackup) { if (pendingBackup) { showBackup = true; DataRepository.pendingBackup.value = false } }
     var editCloudAccount by remember { mutableStateOf(false) }
     if (editCloudAccount) {
         var input by remember { mutableStateOf(cloudAccount.orEmpty()) }
@@ -15212,11 +15345,11 @@ fun SettingsView(viewModel: RelateViewModel) {
                 SettingsRow(
                     L.t("備份與還原", "Backup & restore"),
                     if (cloudUri == null) L.t("尚未綁定雲端，換機會整包不見", "No cloud backup — everything is lost when you switch phones")
-                    else L.t("雲端已綁定 · ", "Cloud linked · ") + (
+                    else (if (cloudBadSince != null) L.t("備份沒有成功 · ", "Backup isn't working · ") else L.t("雲端已綁定 · ", "Cloud linked · ")) + (
                         if (cloudLast > 0) L.t("上次 ", "last ") + SimpleDateFormat("M/d HH:mm", Locale.TAIWAN).format(Date(cloudLast))
                         else L.t("尚未備份", "Never backed up")
                         ),
-                    accent = cloudUri == null
+                    accent = cloudUri == null || cloudBadSince != null
                 ) { showBackup = true }
             }
         }
@@ -15498,10 +15631,10 @@ fun SettingsView(viewModel: RelateViewModel) {
     }
 
     if (showBackup) {
-        Dialog(
-            onDismissRequest = { showBackup = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
+        BackHandler { showBackup = false }
+        // ⚠️ 跟使用說明一樣蓋在設定頁上面，不要用滿版 Dialog：有些手機上它會從狀態列下面開始、
+        //    整頁往下偏，最底下的內容會被導覽列蓋住。Surface 會擋住點擊，不會按到底下的設定。
+        Surface(modifier = Modifier.fillMaxSize(), color = AppColors.Background) {
             /**
              * ⚠️ 這是**整頁**，不是置中的小卡。
              *    備份頁有狀態、位置、帳號、週期、四顆按鈕、兩段說明，
@@ -15512,12 +15645,12 @@ fun SettingsView(viewModel: RelateViewModel) {
              *    內容再用卡片浮在上面，才有層次。
              */
             Box(modifier = Modifier.fillMaxSize().background(AppColors.Background)) {
-                Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
                             .background(androidx.compose.ui.graphics.Brush.linearGradient(
                                 listOf(AppColors.Chart.brand, AppColors.Chart.accent)))
-                            .padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+                            .padding(start = 4.dp, end = 16.dp, top = 14.dp, bottom = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { showBackup = false }) {
@@ -15530,7 +15663,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     .background(Color.White.copy(alpha = if (cloudUri != null) 0.95f else 0.45f)))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    if (cloudUri != null) L.t("雲端備份已綁定", "Cloud backup linked") else L.t("尚未綁定雲端", "No cloud backup"),
+                                    if (cloudBadSince != null) L.t("備份沒有成功", "Backup isn't working") else if (cloudUri != null) L.t("雲端備份已綁定", "Cloud backup linked") else L.t("尚未綁定雲端", "No cloud backup"),
                                     fontSize = T.Label, fontWeight = FontWeight.Bold,
                                     color = Color.White.copy(alpha = 0.9f), maxLines = 1, softWrap = false
                                 )
@@ -15589,6 +15722,12 @@ fun SettingsView(viewModel: RelateViewModel) {
                                 else L.t("尚未備份", "Never backed up"),
                                 fontSize = T.Micro, color = AppColors.TextTertiary, modifier = Modifier.padding(top = 2.dp)
                             )
+                            cloudBadSince?.let { since ->
+                                val day = SimpleDateFormat("M/d", Locale.TAIWAN).format(Date(since))
+                                Text(L.t("$day 起沒有備份成功，請按「更換位置」重新選一次", "No successful backup since $day. Tap Change location to choose it again."),
+                                    fontSize = T.Label, fontWeight = FontWeight.Bold, color = AppColors.WorkText, lineHeight = 17.sp,
+                                    modifier = Modifier.padding(top = 6.dp))
+                            }
                             if (isOnPhone) {
                                 Text(L.t("⚠ 這個位置在手機裡，換機或重灌時不會跟著走。建議按「更換位置」改選雲端硬碟。", "⚠ This location is on the phone, so it won't survive a new device or reinstall. Use \"Change location\" and pick Drive."),
                                     fontSize = T.Micro, color = AppColors.WorkText, lineHeight = 15.sp,
@@ -15611,8 +15750,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                         .padding(vertical = 7.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(label, fontSize = T.Label, maxLines = 1, softWrap = false,
-                                        color = if (on) AppColors.OnBrand else AppColors.TextSecondary,
+                                    FitText(label, T.Label, if (on) AppColors.OnBrand else AppColors.TextSecondary,
                                         fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                                 }
                             }
@@ -15634,7 +15772,7 @@ fun SettingsView(viewModel: RelateViewModel) {
                                     ioScope.launch {
                                         val ok = withContext(Dispatchers.IO) { viewModel.backupToCloudNow(context) }
                                         Toast.makeText(context,
-                                            if (ok) L.t("已更新雲端備份", "Cloud backup updated") else L.t("備份失敗：檔案可能被移動或刪除，請按「更換位置」重新綁定", "Backup failed: the file may have been moved or deleted. Tap Change location to link it again."),
+                                            if (ok) L.t("已更新雲端備份", "Cloud backup updated") else DataRepository.cloudBackupFailText(),
                                             Toast.LENGTH_LONG).show()
                                     }
                                 },
@@ -15893,7 +16031,8 @@ val RELEASE_NOTES: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
         "概況多了「做成分享圖」：訊息來自誰、幾點在聊、最常用的 App，整理成一張圖分享出去。有四種模板，比例和內容都可以自己選。",
         "深色模式下，按鈕上的字看得更清楚了。",
-        "第一次開啟時會用一整頁說明無障礙服務收集什麼、用在哪裡，再由你決定要不要開。"
+        "第一次開啟時會用一整頁說明無障礙服務收集什麼、用在哪裡，再由你決定要不要開。",
+        "雲端備份停了會通知你，備份頁也會寫清楚從哪一天開始、為什麼沒成功。"
     ),
     "1.1.17" to listOf(
         "第一次使用時，只要先開「通知存取」就能開始。其他兩項權限等有了紀錄再問，不想開可以按「先不用」。",
@@ -16078,7 +16217,8 @@ val RELEASE_NOTES_EN: List<Pair<String, List<String>>> = listOf(
     "1.1.18" to listOf(
         "Overview now has Make a share image: who your messages come from, when you chat and your top app, all in one picture. Pick from four templates and choose the size and what to include.",
         "Button text is easier to read in dark mode.",
-        "The first time you open the app, a full page explains what the Accessibility service collects and why, and you decide whether to turn it on."
+        "The first time you open the app, a full page explains what the Accessibility service collects and why, and you decide whether to turn it on.",
+        "If cloud backup stops working you get a notification, and the backup page shows since when and why."
     ),
     "1.1.17" to listOf(
         "Getting started now takes just Notification access. The other two permissions are only offered once you have some records, and you can tap Not now.",

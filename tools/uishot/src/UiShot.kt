@@ -28,6 +28,11 @@ import java.util.Calendar
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-notround-any-xhdpi")
 class UiShot {
     private val out = File(System.getProperty("uishot")!!)
+    // 畫面沒關掉的話，會跟下一個測試搶同一個 DataRepository 的旗標
+    private val opened = mutableListOf<org.robolectric.android.controller.ActivityController<MainActivity>>()
+    private fun launch(i: android.content.Intent? = null) =
+        (if (i == null) Robolectric.buildActivity(MainActivity::class.java) else Robolectric.buildActivity(MainActivity::class.java, i)).setup().also { opened += it }
+    @org.junit.After fun closeAll() { opened.forEach { runCatching { it.pause().stop().destroy() } }; opened.clear(); idle(1000) } // idle：沒跑完的畫面更新留到下一個測試，Compose 會整個停住
     private fun idle(ms: Int) { repeat(ms / 50) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50)); Thread.sleep(40) } }
     private fun save(b: Bitmap, n: String) { File(out, "$n.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }; println("SHOT $n ${b.width}x${b.height}") }
     private fun shot(v: View): Bitmap = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) }
@@ -52,7 +57,7 @@ class UiShot {
         val cr = app.contentResolver
         android.provider.Settings.Secure.putString(cr, "enabled_notification_listeners", android.content.ComponentName(app, RelateNotificationService::class.java).flattenToString())
         android.provider.Settings.Secure.putString(cr, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, android.content.ComponentName(app, ChatTrackerService::class.java).flattenToString())
-        val act = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val act = launch().get()
         val vm = ViewModelProvider(act)[RelateViewModel::class.java]
         val root = act.window.decorView
         val spin = { ms: Int -> repeat((ms / 500).coerceAtLeast(1)) { idle(500); shot(root); ShadowDialog.getLatestDialog()?.window?.decorView?.takeIf { it.width > 0 }?.let { shot(it) } } }
@@ -96,7 +101,7 @@ class UiShot {
         DataRepository.isFirstLaunch.value = true; DataRepository.accessAsked.value = false
         DataRepository.accessEverOn.value = false; DataRepository.permDeclines.value = emptyMap()
         DataRepository.setThemeMode(theme); DataRepository.setLanguage(lang)
-        val root = Robolectric.buildActivity(MainActivity::class.java).setup().get().window.decorView
+        val root = launch().get().window.decorView
         val spin = { ms: Int -> repeat(ms / 500) { idle(500); shot(root) } }
         val tag = "ax_${lang}_${theme}_$font"
         spin(1500); save(shot(root), "${tag}_1")
@@ -117,6 +122,115 @@ class UiShot {
     /** 窄螢幕＋系統字體放到 1.5 倍：按鈕文字不可以被切掉 */
     @Test @Config(sdk = [35], qualifiers = "w340dp-h720dp-notround-any-xhdpi") fun axBigZh() = firstRun("zh", "light", 1.5f)
     @Test @Config(sdk = [35], qualifiers = "w340dp-h720dp-notround-any-xhdpi") fun axBigEn() = firstRun("en", "light", 1.5f)
+
+    /** 抓出被切掉或超出畫面的文字。ellipsis（…）另外標，那是刻意截短 */
+    private fun audit(v: View, tag: String) {
+        for (root in roots(v)) for (n in root.semanticsOwner.getAllSemanticsNodes(false)) {
+            val res = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(res)
+            val t = res.firstOrNull() ?: continue
+            val text = t.layoutInput.text.text.replace("\n", "⏎").take(60)
+            val b = n.boundsInRoot
+            val dots = (0 until t.lineCount).any { t.isLineEllipsized(it) }
+            // 沒捲進畫面的不算；bounds 比文字本身窄，表示被外層切掉
+            val cut = b.width > 0 && b.height > 0 && (b.width < t.size.width - 2)
+            // 有排版卻完全沒畫出來：按鈕被擠到看不見。左右滑的標籤列也會出現在這裡，那是正常的
+            if ((b.width <= 0 || b.height <= 0) && t.size.width > 0 && n.layoutInfo.isPlaced) { println("GONE $tag | $text"); continue }
+            if (dots) println("DOTS $tag | $text") else if ((0 until t.lineCount).any { t.getLineRight(it) - t.getLineLeft(it) > t.size.width + 2 } || (t.lineCount > 1 && t.getLineBottom(t.lineCount - 1) > t.size.height + 2)) println("CUT $tag | $text | ${t.size} lines=${t.lineCount}")
+            else if (cut) println("CLIP $tag | $text | ${b.width.toInt()}<${t.size.width}")
+            // 按鈕或標籤被擠成一個字一行
+            if (t.lineCount >= 3 && text.length <= t.lineCount * 2) println("STACK $tag | $text | lines=${t.lineCount}")
+        }
+    }
+
+    private fun layout(lang: String, font: Float) {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        org.robolectric.RuntimeEnvironment.setFontScale(font)
+        DataRepository.init(app); DataRepository.importBackupString(File(System.getProperty("fake")!!).readText().trim())
+        DataRepository.isFirstLaunch.value = false; DataRepository.splashDone.value = true; DataRepository.accessAsked.value = true
+        DataRepository.accessPageOpen.value = false; DataRepository.permDeclines.value = emptyMap()
+        DataRepository.setThemeMode("light"); DataRepository.setLanguage(lang)
+        // 備份頁要看得到已綁定的樣子
+        DataRepository.cloudBackupUri.value = "content://com.google.android.apps.docs.storage/document/x"
+        DataRepository.cloudBackupLocation.value = "Google 雲端硬碟 › RelateStats_雲端備份.txt"
+        DataRepository.cloudBackupAccount.value = "someone.example@gmail.com"; DataRepository.cloudBackupLast.value = 1796216400000L
+        val act = launch().get()
+        val vm = ViewModelProvider(act)[RelateViewModel::class.java]; val root = act.window.decorView
+        val spin = { ms: Int -> repeat((ms / 500).coerceAtLeast(1)) { idle(500); shot(root) } }
+        val tag = "lay_${lang}_$font"
+        fun t(zh: String, en: String) = if (lang == "zh") zh else en
+        fun page(n: String) { audit(root, "$tag $n"); save(shot(root), "${tag}_$n") }
+        fun dialog(n: String) {
+            val d = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing } ?: return println("NODIALOG $tag $n")
+            val v = d.window!!.decorView; shot(v); audit(v, "$tag $n"); save(shot(v), "${tag}_$n"); d.onBackPressed(); spin(500)
+        }
+        vm.setTimeFilter(DateFilter(FilterType.WEEK, Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 24, 12, 0) }.timeInMillis))
+        spin(4000); page("overview")
+        listOf(t("排行", "Ranking") to "ranking", t("分析", "Insights") to "insights", t("聯絡人", "Contacts") to "contacts", t("設定", "Settings") to "settings")
+            .forEach { (k, n) -> click(root, k); spin(2000); page(n) }
+        // 設定頁裡的整頁與彈窗
+        click(root, t("備份與還原", "Backup & restore")); spin(1000); page("backup"); act.onBackPressedDispatcher.onBackPressed(); spin(500)
+        click(root, t("使用說明", "User guide")); spin(1000); page("guide"); act.onBackPressedDispatcher.onBackPressed(); spin(500)
+        click(root, t("無障礙服務", "Accessibility service")); spin(1000); page("access"); act.onBackPressedDispatcher.onBackPressed(); spin(500)
+        listOf(t("通知存取", "Notification access") to "notif", t("使用紀錄存取", "Usage access") to "usage", t("意見與許願", "Feedback & wishes") to "feedback",
+            t("整理雜訊", "Clean up noise") to "tidy", t("清除資料", "Erase data") to "erase", t("逐筆檢視紀錄", "Browse records") to "records")
+            .forEach { (k, n) -> if (click(root, k)) { spin(1000); dialog(n) } }
+        click(root, t("每日報告", "Daily report")); spin(1000); dialog("recap")
+        click(root, t("概況", "Overview"))
+        // 關掉每日報告會切成「單日」，要換回單週才有分享圖
+        vm.setTimeFilter(DateFilter(FilterType.WEEK, Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 24, 12, 0) }.timeInMillis)); spin(3000)
+        click(root, t("做成分享圖", "Make a share image")); spin(1500); dialog("share")
+    }
+    /** 雲端備份失敗：備份頁要寫出來，連續兩次才發通知，一週內不重複，成功後歸零 */
+    private fun backupFail(lang: String) {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val nm = shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        DataRepository.init(app); DataRepository.unbindCloudBackup(app)
+        DataRepository.isFirstLaunch.value = false; DataRepository.splashDone.value = true; DataRepository.accessAsked.value = true
+        DataRepository.accessPageOpen.value = false; DataRepository.setThemeMode("light"); DataRepository.setLanguage(lang)
+        DataRepository.setCloudBackupInterval(1)
+        check(DataRepository.cloudBackupProblemSince() == null) { "沒綁定不該有問題" }
+        val day = 86_400_000L; val now = System.currentTimeMillis()
+        val uri = android.net.Uri.parse("content://com.google.android.apps.docs.storage/document/gone")
+        DataRepository.cloudBackupUri.value = uri.toString(); DataRepository.cloudBackupLocation.value = "Google 雲端硬碟 › RelateStats_雲端備份.txt"
+        DataRepository.cloudBackupLast.value = now - day / 2
+        check(DataRepository.cloudBackupProblemSince() == null) { "昨晚才備份過" }
+        DataRepository.cloudBackupLast.value = now - 28 * day
+        check(DataRepository.cloudBackupProblemSince() == now - 27 * day) { "太久沒備份也要顯示" }
+        check(!DataRepository.cloudBackupIfDue(app)); DailyRecap.notifyBackupStopped(app)
+        check(DataRepository.cloudBackupFailKind == 2) { "沒有長期權限 kind=${DataRepository.cloudBackupFailKind}" }
+        check(nm.getNotification(9004) == null) { "第一次失敗不該通知" }
+        DataRepository.cloudBackupIfDue(app); DailyRecap.notifyBackupStopped(app)
+        val n = nm.getNotification(9004) ?: error("第二次失敗要通知")
+        println("BKNOTE $lang ${n.extras.getCharSequence("android.title")} | ${n.extras.getCharSequence("android.text")}")
+        nm.cancelAllForTest(app)
+        DataRepository.cloudBackupIfDue(app); DailyRecap.notifyBackupStopped(app)
+        check(nm.getNotification(9004) == null) { "一週內不該重複" }
+        check(DataRepository.takeCloudBackupAlert(now + 7 * day)) { "滿一週要再提醒" }
+        // 從通知點進來要直接開到備份頁
+        val i = android.content.Intent(app, MainActivity::class.java).putExtra(DailyRecap.EXTRA_OPEN_BACKUP, true)
+        val ctl = launch(i); val root = ctl.get().window.decorView
+        repeat(6) { idle(500); shot(root) }
+        val all = texts(root).map { it.second }
+        check(all.any { it.contains(if (lang == "zh") "起沒有備份成功" else "No successful backup since") }) { "備份頁沒寫出來 $all" }
+        save(shot(root), "bk_$lang"); audit(root, "bk_$lang")
+        // 換成真的寫得進去的檔案
+        shadowOf(app.contentResolver).registerOutputStream(uri, java.io.ByteArrayOutputStream())
+        check(DataRepository.writeCloudBackup(app)) { "寫得進去時要成功" }
+        check(DataRepository.cloudBackupFails.value == 0 && DataRepository.cloudBackupProblemSince() == null)
+        DataRepository.unbindCloudBackup(app)
+    }
+    private fun org.robolectric.shadows.ShadowNotificationManager.cancelAllForTest(app: android.app.Application) =
+        app.getSystemService(android.app.NotificationManager::class.java).cancel(9004)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h780dp-notround-any-xhdpi") fun bkZh() = backupFail("zh")
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h780dp-notround-any-xhdpi") fun bkEn() = backupFail("en")
+
+    // 360dp 是使用者的手機；高度拉長，捲動頁才會一次畫完
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h2600dp-notround-any-xhdpi") fun layZh() = layout("zh", 1f)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h2600dp-notround-any-xhdpi") fun layZhBig() = layout("zh", 1.3f)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h2600dp-notround-any-xhdpi") fun layEn() = layout("en", 1f)
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h2600dp-notround-any-xhdpi") fun layEnBig() = layout("en", 1.3f)
 
     /** 只畫成品圖，不開 App，改版面時用這個比較快 */
     @Test fun templates() {
