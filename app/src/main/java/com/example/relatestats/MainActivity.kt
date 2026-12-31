@@ -123,6 +123,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -2227,6 +2228,8 @@ object DataRepository {
      * ⚠️ 按返回鍵離開不算回答，不要在那裡設成 true。
      */
     val accessAsked = MutableStateFlow(false)
+    /** 從首頁或設定打開無障礙說明頁。只是畫面狀態，不存檔 */
+    val accessPageOpen = MutableStateFlow(false)
 
     fun markAccessAsked() {
         accessAsked.value = true
@@ -13969,7 +13972,7 @@ val USER_GUIDE_EN = listOf(
             "All three live in system settings, and the path differs by phone. Tap any of them under Settings → Services and the app first lists the exact buttons to press, then takes you there; a hint also repeats what to look for once you arrive.",
             "The accessibility service is the one people get stuck on: inside the system's accessibility page (Samsung calls it Accessibility), tap Installed apps (some phones say Downloaded apps or Installed services) before you can see RelateStats chat-time monitor.",
             "Notification access and the accessibility service are special Android permissions that can only be switched on by hand in system settings — no app is allowed to do it with a popup. All this app can do is send you to the right page and tell you what to tap.",
-            "Notification access alone is enough to start: message counts, the ranking and when you chat are all recorded. Once there are records, the home screen asks whether you want the other two. Tap Not now and the reminder shrinks to one line of small text.",
+            "Notification access alone is enough to start: message counts, the ranking and when you chat are all recorded. The first time you open the app, a page explains what the Accessibility service collects and why, and you choose Agree or Decline; the app works either way. The home screen asks about the rest one at a time. Tap Not now and the reminder shrinks to one line of small text.",
             "The app still works with none of them on; it just stops collecting new data. Existing statistics, backup and restore all carry on as normal."
         )
     ),
@@ -16471,14 +16474,11 @@ fun openPermissionSettings(context: Context, kind: String) {
  */
 @Composable
 fun PermissionDisclosureDialog(kind: String, onAgree: () -> Unit, onDismiss: () -> Unit) {
-    // 無障礙服務有自己的整頁說明，跟第一次開 App 看到的是同一頁
+    // 無障礙服務有自己的整頁說明，跟第一次開 App 看到的是同一頁，由 AccessDisclosureGate 畫。
+    // ⚠️ 不要改回用 Dialog 包：有些手機上「滿版 Dialog」會從狀態列下面開始、也拿不到系統列的邊界，
+    //    整頁往下偏，底部的「同意並前往設定」會被導覽列蓋住。
     if (kind == "access") {
-        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            AccessDisclosureScreen(
-                onAgree = { DataRepository.markAccessAsked(); onAgree() },
-                onDecline = { DataRepository.markAccessAsked(); DataRepository.notePermissionDeclined("access"); onDismiss() }
-            )
-        }
+        LaunchedEffect(Unit) { DataRepository.accessPageOpen.value = true; onDismiss() }
         return
     }
     val (title, items) = when (kind) {
@@ -16598,7 +16598,7 @@ fun AccessDisclosureGate(content: @Composable () -> Unit) {
     // 按返回鍵只是這次先離開，不算同意也不算拒絕，下次開 App 會再問
     var later by rememberSaveable { mutableStateOf(false) }
     if (asked || everOn || later || remember { isAccessibilityServiceEnabled(context, ChatTrackerService::class.java) }) {
-        content()
+        AccessDisclosureOverlay(content)
         return
     }
     BackHandler { later = true }
@@ -16606,6 +16606,28 @@ fun AccessDisclosureGate(content: @Composable () -> Unit) {
         onAgree = { DataRepository.markAccessAsked(); openPermissionSettings(context, "access") },
         onDecline = { DataRepository.markAccessAsked(); DataRepository.notePermissionDeclined("access") }
     )
+}
+
+/** 從首頁或設定點「無障礙服務」時，把說明頁蓋在主畫面上。底下的畫面留著，關掉後停在原本的位置 */
+@Composable
+private fun AccessDisclosureOverlay(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val open by DataRepository.accessPageOpen.collectAsState()
+    val close = { DataRepository.accessPageOpen.value = false }
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 蓋住的時候，報讀軟體不要讀到底下的畫面
+        Box(modifier = if (open) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) { content() }
+        if (open) {
+            BackHandler { close() }
+            // Surface 會擋住點擊，不會按到底下的按鈕
+            Surface(modifier = Modifier.fillMaxSize(), color = AppColors.Background) {
+                AccessDisclosureScreen(
+                    onAgree = { DataRepository.markAccessAsked(); close(); openPermissionSettings(context, "access") },
+                    onDecline = { DataRepository.markAccessAsked(); DataRepository.notePermissionDeclined("access"); close() }
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -16662,16 +16684,16 @@ fun AccessDisclosureScreen(onAgree: () -> Unit, onDecline: () -> Unit) {
             }
         }
         HorizontalDivider(color = AppColors.BorderLight)
-        Row(modifier = Modifier.fillMaxWidth().background(AppColors.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onDecline, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, AppColors.BorderStrong)) {
-                Text(L.t("不同意", "Decline"), color = AppColors.TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            }
-            Button(onClick = onAgree, modifier = Modifier.weight(1.7f).heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp),
+        // ⚠️ 上下排，不要並排：字體放大或螢幕窄的時候，並排會把「同意並前往設定」切掉。文字也要允許換行。
+        Column(modifier = Modifier.fillMaxWidth().background(AppColors.Surface).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onAgree, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.ActiveBlue)) {
-                Text(L.t("同意並前往設定", "Agree and open settings"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                Text(L.t("同意並前往設定", "Agree and open settings"), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
+            OutlinedButton(onClick = onDecline, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, AppColors.BorderStrong)) {
+                Text(L.t("不同意", "Decline"), color = AppColors.TextPrimary, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             }
         }
     }

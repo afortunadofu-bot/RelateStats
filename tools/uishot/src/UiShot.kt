@@ -87,8 +87,9 @@ class UiShot {
     }
 
     /** 乾淨安裝：介紹頁 → 無障礙說明頁 → 首頁。審查人員看到的就是這條路 */
-    private fun firstRun(lang: String, theme: String) {
+    private fun firstRun(lang: String, theme: String, font: Float = 1f) {
         val app = org.robolectric.RuntimeEnvironment.getApplication()
+        org.robolectric.RuntimeEnvironment.setFontScale(font); DataRepository.accessPageOpen.value = false
         shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         DataRepository.init(app); DataRepository.splashDone.value = true
         // DataRepository 是單例，上一個測試的狀態會留著，要自己還原成乾淨安裝
@@ -97,7 +98,7 @@ class UiShot {
         DataRepository.setThemeMode(theme); DataRepository.setLanguage(lang)
         val root = Robolectric.buildActivity(MainActivity::class.java).setup().get().window.decorView
         val spin = { ms: Int -> repeat(ms / 500) { idle(500); shot(root) } }
-        val tag = "ax_${lang}_$theme"
+        val tag = "ax_${lang}_${theme}_$font"
         spin(1500); save(shot(root), "${tag}_1")
         click(root, if (lang == "zh") "跳過" else "Skip"); spin(1500); save(shot(root), "${tag}_2")
         println("AX $tag " + texts(root).map { it.second }.filter { it != "/" })
@@ -105,12 +106,17 @@ class UiShot {
         println("AX $tag asked=${DataRepository.accessAsked.value} declines=${DataRepository.permDeclines.value}")
         click(root, if (lang == "zh") "設定" else "Settings"); spin(1500)
         click(root, if (lang == "zh") "無障礙服務" else "Accessibility service"); spin(1500)
-        ShadowDialog.getLatestDialog()?.window?.decorView?.let { d -> println("AXDLG " + texts(d).map { it.second }.take(4)); save(shot(d), "${tag}_4")
-            click(d, if (lang == "zh") "同意並前往設定" else "Agree and open settings"); spin(1000) }
+        println("AXPAGE open=${DataRepository.accessPageOpen.value} " + texts(root).map { it.second }.filter { it != "/" }.take(4)); save(shot(root), "${tag}_4")
+        click(root, if (lang == "zh") "不同意" else "Decline"); spin(1000); println("AX back open=${DataRepository.accessPageOpen.value}"); save(shot(root), "${tag}_5")
+        click(root, if (lang == "zh") "無障礙服務" else "Accessibility service"); spin(1500)
+        click(root, if (lang == "zh") "同意並前往設定" else "Agree and open settings"); spin(1000)
         println("AX $tag started=" + shadowOf(app).nextStartedActivity)
     }
     @Test fun axZh() = firstRun("zh", "light")
     @Test fun axEn() = firstRun("en", "dark")
+    /** 窄螢幕＋系統字體放到 1.5 倍：按鈕文字不可以被切掉 */
+    @Test @Config(sdk = [35], qualifiers = "w340dp-h720dp-notround-any-xhdpi") fun axBigZh() = firstRun("zh", "light", 1.5f)
+    @Test @Config(sdk = [35], qualifiers = "w340dp-h720dp-notround-any-xhdpi") fun axBigEn() = firstRun("en", "light", 1.5f)
 
     /** 只畫成品圖，不開 App，改版面時用這個比較快 */
     @Test fun templates() {
